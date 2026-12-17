@@ -7,6 +7,7 @@ export interface InputCallbacks {
   onToggleDoor: (doorIndex: number) => void;
   onBell: () => void;
   onToggleLights: () => void;
+  onToggleSalonLight: () => void;
   onToggleWipers: () => void;
   onTogglePantograph: () => void;
   onCycleCamera: () => void;
@@ -45,6 +46,8 @@ const KEY_FALLBACK_TO_CODE: Record<string, string> = {
   и: 'KeyB',
   l: 'KeyL',
   д: 'KeyL',
+  j: 'KeyJ',
+  о: 'KeyJ',
   k: 'KeyK',
   л: 'KeyK',
   p: 'KeyP',
@@ -367,6 +370,9 @@ export class InputController {
         break;
       case 'KeyL':
         this.cb.onToggleLights();
+        break;
+      case 'KeyJ':
+        this.cb.onToggleSalonLight();
         break;
       case 'KeyY':
         this.cb.onToggleSwitch();

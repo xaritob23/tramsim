@@ -918,13 +918,20 @@ function buildTramGrime(aniso: number): THREE.CanvasTexture {
   const [c, ctx] = makeCanvas(S, S);
   ctx.fillStyle = '#d8d4ca';
   ctx.fillRect(0, 0, S, S);
-  // Subtle peeling / mottled weathering
+  // Subtle peeling / mottled weathering (wrapped horizontally for invisible metric tiling!)
   for (let i = 0; i < 45; i++) {
     ctx.fillStyle =
       rng() < 0.5 ? 'rgba(130,115,92,0.16)' : 'rgba(92,52,32,0.12)';
-    ctx.beginPath();
-    ctx.ellipse(rng() * S, rng() * S, 8 + rng() * 34, 6 + rng() * 24, rng() * 3, 0, Math.PI * 2);
-    ctx.fill();
+    const ex = rng() * S;
+    const ey = rng() * S;
+    const rx = 8 + rng() * 34;
+    const ry = 6 + rng() * 24;
+    const rot = rng() * 3;
+    for (const ox of [-S, 0, S]) {
+      ctx.beginPath();
+      ctx.ellipse(ex + ox, ey, rx, ry, rot, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
   // Vertical rain-rust streaks
   for (let i = 0; i < 55; i++) {

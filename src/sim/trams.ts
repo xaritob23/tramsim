@@ -109,6 +109,33 @@ export const TRAM_SPECS: Record<TramId, TramSpec> = {
     fleetNumbers: ['088'],
     tags: ['Бугель', '3 двери', 'Жёсткий ход'],
   },
+  tk04: {
+    id: 'tk04',
+    name: 'ТК-04 «Спектр»',
+    shortName: 'ТК-04',
+    subtitle: 'Классика 2000-х · КТЗ · 4 двери (1-2-2-1)',
+    era: '2002 · КТЗ (Карнапурский завод)',
+    description:
+      'Массовый городской вагон начала 2000-х в духе КТМ-19 и ЛМ-99: обтекаемая стеклопластиковая маска с двойными круглыми блок-фарами, янтарные пиксельные ЭМУ, вклеенные панорамные окна с форточками, фальшборта на крыше с полупантографом, четыре прислонно-сдвижные двери (1-2-2-1), салон с синими креслами 2+1 и жёлтыми поручнями и характерный гул тиристорно-импульсного привода ТИСУ.',
+    lengthM: 14.6,
+    widthM: 2.48,
+    heightM: 3.42,
+    massTons: 19.4,
+    maxSpeedKmh: 62,
+    accelMs2: 1.18,
+    serviceBrakeMs2: 1.48,
+    emergencyBrakeMs2: 3.05,
+    capacity: 132,
+    bogieCount: 2,
+    doorCount: 4,
+    collector: 'pantograph',
+    soundProfile: 'tisu',
+    swatchPrimary: '#1d79b8',
+    swatchSecondary: '#eff2f4',
+    swatchStripe: '#e0522a',
+    fleetNumbers: ['402'],
+    tags: ['2000-е', 'ТИСУ', '4 двери'],
+  },
   stk002: {
     id: 'stk002',
     name: 'СТК-002 (Чистый)',
@@ -196,6 +223,7 @@ export const TRAM_SPECS: Record<TramId, TramSpec> = {
 };
 
 export const TRAM_ORDER: TramId[] = [
+  'tk04',
   'stk002',
   'stk002_dirty',
   'tk01',

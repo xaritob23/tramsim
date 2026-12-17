@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { HeadlightMode, ServiceFaultType, TrackSample, TramId, TramLivery, TramSpec } from '../types';
 import { getBogieOffsets } from '../sim/physics';
 import { TrackSpline, WIRE_BASE_HEIGHT } from '../sim/track';
-import { applyBodyLiveryUVs, buildLiverySideTexture, getDefaultLivery } from '../sim/livery';
+import { applyBodyLiveryUVs, applyCarMetricUVs, buildLiverySideTexture, getDefaultLivery } from '../sim/livery';
 import { makeHazardTexture, makeSignTexture, TextureLibrary } from './textures';
 import {
   populateServiceCrew,
@@ -11,6 +11,7 @@ import {
   updateSalonRig,
 } from './tramSalon';
 import { buildStk002, buildStkBogie } from './stk002Builder';
+import { buildTk04 } from './tk04Builder';
 import { evalFoldDoor, evalPlugSlideDoor } from './doorAnim';
 import {
   createDiffusedBeamMaterial,
@@ -127,6 +128,10 @@ export interface ServicePoseOptions {
   pantoDewired?: boolean;
   /** Lateral side toward which a dewired trolley pole sprang (-1 left, +1 right) */
   pantoDewireSide?: -1 | 0 | 1;
+  /** Optional manual interior salon brightness 0..1 (undefined = automatic by weather/headlights) */
+  salonLightLevel?: number;
+  /** True = warm tungsten salon tint, false = cool white LED tint */
+  salonLightWarm?: boolean;
 }
 
 interface ServiceTramRig {
@@ -182,7 +187,8 @@ interface BellowsRig {
   ribs: THREE.Mesh[];
   frontCarIdx: number;
   rearCarIdx: number;
-  turntable?: THREE.Mesh;
+  turntable?: THREE.Group;
+  lampMat?: THREE.MeshStandardMaterial;
 }
 
 interface CouplerRig {
@@ -692,6 +698,8 @@ interface CarStyleOptions {
   routeText: string;
   routeNum: string;
   isPlayer: boolean;
+  /** Adds a real interior PointLight on trailing sections of a player consist */
+  hasInteriorLight?: boolean;
   extraPatch?: boolean;
   doorPositionsZ: number[];
   /** Starting 0-based doorway index for multi-car consists */
@@ -1201,6 +1209,9 @@ function buildCarBody(
     ceilY: roofY - 0.02,
     style,
     hasFrontCab: opts.hasFrontCab,
+    openFront: !opts.hasFrontWall,
+    openRear: !opts.hasRearWall,
+    hasInteriorLight: opts.hasInteriorLight,
     doorPositionsZ: sortedDoors,
     doorWidth: doorW,
     isPlayer: opts.isPlayer,
@@ -1468,15 +1479,26 @@ function buildCarBody(
         wipers.push(wPivot);
       }
 
-      // Side-view mirrors on stalks (big right-side mirror for right-hand doors!)
-      for (const sx of [-1, 1]) {
-        const stalk = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.38, 6), darkIronMat);
-        stalk.rotation.z = Math.PI * 0.5;
-        stalk.position.set(sx * (hW + 0.16), headerY - 0.18, -hL + 0.85);
-        group.add(stalk);
-        const mir = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.28, 0.14), darkIronMat);
-        mir.position.set(sx * (hW + 0.32), headerY - 0.22, -hL + 0.82);
-        group.add(mir);
+      // Side-view mirrors mounted squarely to the front side-window pillars (z = wallStartZ)
+      const mirrorGlassMat = new THREE.MeshStandardMaterial({
+        color: '#a8b8c2',
+        metalness: 0.92,
+        roughness: 0.08,
+      });
+      const mirFwdZ = style === 'vintage' ? 0.16 : 0.1;
+      for (const sx of [-1, 1] as const) {
+        addPillarSideMirror(
+          group,
+          sx,
+          hW,
+          wallStartZ,
+          headerY,
+          sx > 0 ? 0.29 : 0.24,
+          mirFwdZ,
+          darkIronMat,
+          mirrorGlassMat,
+          0.3
+        );
       }
 
       // Playable 3D Driver Cab Dashboard
@@ -1553,8 +1575,46 @@ function buildCarBody(
     }
   };
 
+  // Framed hollow gangway portal around open articulated ends so the bellows walk-through has no daylight slits
+  const buildOpenPortal = (isFront: boolean) => {
+    const dir = isFront ? -1 : 1;
+    const pz = dir * (hL - 0.06);
+    const jambW = 0.28;
+    const totalH = roofY - floorY;
+    for (const sx of [-1, 1]) {
+      const jambLow = new THREE.Mesh(new THREE.BoxGeometry(jambW, skirtH, 0.14), lowerMat);
+      jambLow.position.set(sx * (hW - jambW * 0.5), floorY + skirtH * 0.5, pz);
+      group.add(jambLow);
+      const jambUp = new THREE.Mesh(new THREE.BoxGeometry(jambW, totalH - skirtH, 0.14), upperMat);
+      jambUp.position.set(sx * (hW - jambW * 0.5), floorY + skirtH + (totalH - skirtH) * 0.5, pz);
+      group.add(jambUp);
+      // Inner rubber gangway trim lining the doorway jamb
+      const trim = new THREE.Mesh(new THREE.BoxGeometry(0.05, totalH - 0.26, 0.16), darkIronMat);
+      trim.position.set(sx * (hW - jambW), floorY + (totalH - 0.26) * 0.5 + 0.04, pz);
+      group.add(trim);
+    }
+    const headerH = roofY - headerY + 0.06;
+    const lintel = new THREE.Mesh(new THREE.BoxGeometry(W - jambW * 2 + 0.04, headerH, 0.14), upperMat);
+    lintel.position.set(0, roofY - headerH * 0.5, pz);
+    group.add(lintel);
+    const sill = new THREE.Mesh(new THREE.BoxGeometry(W - jambW * 2 + 0.04, 0.06, 0.16), darkIronMat);
+    sill.position.set(0, floorY + 0.02, pz);
+    group.add(sill);
+  };
+
   if (opts.hasFrontWall) buildEndCap(true);
+  else buildOpenPortal(true);
   if (opts.hasRearWall) buildEndCap(false);
+  else buildOpenPortal(false);
+
+  // Uniform metric carbody-space UVs so grime/rust never stretches on short vs long panels or doors
+  applyCarMetricUVs(group, [
+    ...(!hasPatternLivery
+      ? [{ mats: new Set<THREE.Material>([lowerMat]), tileU: 2.6, yMin: floorY, yMax: sillY, vMin: 0.004, vMax: 0.996 }]
+      : []),
+    { mats: new Set<THREE.Material>([upperMat, stripeMat]), tileU: 2.6, yMin: floorY, yMax: roofY, vMin: 0.34, vMax: 0.996 },
+    { mats: new Set<THREE.Material>([roofMat, rustTrimMat, woodMat]), tileU: 2.2, tileV: 2.2 },
+  ]);
 
   // Reworked layered lighting rig (soft volumetric cones, ground pools, halos, curve-aimed SpotLights & salon spill)
   const headLampXs =
@@ -1699,6 +1759,54 @@ function addStrut(
   const dir = new THREE.Vector3(dx, dy, dz).normalize();
   mesh.quaternion.setFromUnitVectors(WORLD_UP, dir);
   parent.add(mesh);
+}
+
+/**
+ * Adds a bracketed exterior side-view mirror anchored squarely into a solid
+ * vertical corner/window pillar (z = mountZ) rather than floating on window glass.
+ */
+function addPillarSideMirror(
+  parent: THREE.Group,
+  sx: -1 | 1,
+  wallOuterX: number,
+  mountZ: number,
+  headerY: number,
+  outX: number,
+  forwardZ: number,
+  ironMat: THREE.Material,
+  glassMat: THREE.Material,
+  mirH = 0.3
+): void {
+  const yTop = headerY - 0.14;
+  const yBot = headerY - 0.6;
+  const xAnchor = sx * (wallOuterX - 0.02); // embedded 2 cm into the solid vertical pillar
+  const xFlange = sx * (wallOuterX + 0.004);
+  const xMir = sx * (wallOuterX + outX);
+  const zMir = mountZ - forwardZ;
+  const yMirTop = yTop - 0.04;
+  const yMirBot = yMirTop - (mirH + 0.08);
+  const yMirMid = (yMirTop + yMirBot) * 0.5;
+
+  // Two compact mounting plates seated on the pillar face (0.064 m fits well inside pillarW = 0.14 m)
+  for (const py of [yTop, yBot]) {
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.068, 0.064), ironMat);
+    plate.position.set(xFlange, py, mountZ);
+    parent.add(plate);
+  }
+  // Upper arm, lower bracing strut, and vertical mirror post
+  addStrut(parent, xAnchor, yTop, mountZ, xMir, yMirTop, zMir, 0.022, ironMat);
+  addStrut(parent, xAnchor, yBot, mountZ, xMir, yMirBot, zMir, 0.02, ironMat);
+  addStrut(parent, xMir, yMirBot - 0.02, zMir, xMir, yMirTop + 0.02, zMir, 0.02, ironMat);
+
+  // Mirror housing oriented toward the driver (+Z, angled slightly inward) with reflective glass
+  const head = new THREE.Group();
+  head.position.set(xMir + sx * 0.02, yMirMid, zMir);
+  head.rotation.y = -sx * 0.24;
+  const housing = new THREE.Mesh(new THREE.BoxGeometry(0.14, mirH, 0.048), ironMat);
+  const face = new THREE.Mesh(new THREE.PlaneGeometry(0.114, mirH - 0.03), glassMat);
+  face.position.z = 0.026;
+  head.add(housing, face);
+  parent.add(head);
 }
 
 function createWorkerFigure(helmetColor: string): { group: THREE.Group; arm: THREE.Group } {
@@ -2127,14 +2235,24 @@ function buildServiceCar(
     group.add(wPivot);
     wipers.push(wPivot);
   }
-  for (const sx of [-1, 1]) {
-    const stalk = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.38, 6), darkIronMat);
-    stalk.rotation.z = Math.PI * 0.5;
-    stalk.position.set(sx * (cabHW + 0.16), headerY - 0.2, cabZ0 + 0.58);
-    group.add(stalk);
-    const mir = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.3, 0.15), darkIronMat);
-    mir.position.set(sx * (cabHW + 0.32), headerY - 0.24, cabZ0 + 0.54);
-    group.add(mir);
+  const mirrorGlassMat = new THREE.MeshStandardMaterial({
+    color: '#a8b8c2',
+    metalness: 0.92,
+    roughness: 0.08,
+  });
+  for (const sx of [-1, 1] as const) {
+    addPillarSideMirror(
+      group,
+      sx,
+      cabHW,
+      cabZ0 + 0.06,
+      headerY,
+      sx > 0 ? 0.29 : 0.24,
+      0.14,
+      darkIronMat,
+      mirrorGlassMat,
+      0.32
+    );
   }
 
   // Playable 3D Cab interior (dash, gauge, speed needle, controller lever, dome lamp)
@@ -2585,6 +2703,12 @@ function buildServiceCar(
   grinderShoesGroup.add(crossBar);
   group.add(grinderShoesGroup);
 
+  applyCarMetricUVs(group, [
+    { mats: new Set<THREE.Material>([yellowMat]), tileU: 2.6, yMin: floorY, yMax: sillY, vMin: 0.004, vMax: 0.996 },
+    { mats: new Set<THREE.Material>([charcoalMat, stripeMat]), tileU: 2.6, yMin: floorY, yMax: roofY, vMin: 0.34, vMax: 0.996 },
+    { mats: new Set<THREE.Material>([roofMat, rustMat, woodMat]), tileU: 2.2, tileV: 2.2 },
+  ]);
+
   const salon = populateServiceCrew(group, floorY, roofY - 0.02, isPlayer);
 
   return {
@@ -2648,7 +2772,7 @@ export function buildTram(
   const fleetNum = (lv.fleetNumber || spec.fleetNumbers[0] || '001').trim();
   const offsets = getBogieOffsets(spec.id);
   const bogies = offsets.map((o) => {
-    const b = isStk ? buildStkBogie(tex, o, isDirty) : buildBogie(tex, o);
+    const b = isStk || spec.id === 'tk04' ? buildStkBogie(tex, o, isDirty) : buildBogie(tex, o);
     root.add(b.group);
     return b;
   });
@@ -2741,6 +2865,7 @@ export function buildTram(
         routeText: routeLabel,
         routeNum,
         isPlayer: false,
+        hasInteriorLight: isPlayer,
         doorPositionsZ: [-2.2, 2.75],
         doorIndexStart: 2,
       },
@@ -2757,29 +2882,90 @@ export function buildTram(
     cars.push(rear);
     root.add(rear.group);
 
-    // Real flexing accordion bellows ("гармошка") between front & rear sections!
+    // Real hollow flexing walk-through accordion bellows ("гармошка") between front & rear sections!
+    const makeHollowRibGeo = (ow: number, oh: number, iw: number, ih: number, depth: number) => {
+      const hw = ow * 0.5;
+      const hh = oh * 0.5;
+      const ihw = iw * 0.5;
+      const shape = new THREE.Shape();
+      shape.moveTo(-hw, -hh);
+      shape.lineTo(hw, -hh);
+      shape.lineTo(hw, hh);
+      shape.lineTo(-hw, hh);
+      shape.closePath();
+      // Cut spacious passenger walk-through opening flush down to salon floor level
+      const floorCutY = -hh + 0.08;
+      const topCutY = Math.min(hh - 0.12, floorCutY + ih);
+      const hole = new THREE.Path();
+      hole.moveTo(-ihw, floorCutY);
+      hole.lineTo(ihw, floorCutY);
+      hole.lineTo(ihw, topCutY);
+      hole.lineTo(-ihw, topCutY);
+      hole.closePath();
+      shape.holes.push(hole);
+      const geo = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: false });
+      geo.translate(0, 0, -depth * 0.5);
+      geo.computeVertexNormals();
+      return geo;
+    };
     const ribMatA = new THREE.MeshStandardMaterial({ color: '#2b2824', roughness: 0.92, metalness: 0.08 });
-    const ribMatB = new THREE.MeshStandardMaterial({ color: '#3b352e', roughness: 0.88, metalness: 0.08 });
+    const ribMatB = new THREE.MeshStandardMaterial({ color: '#423b34', roughness: 0.88, metalness: 0.08 });
+    const peakGeo = makeHollowRibGeo(2.28, 2.3, 1.72, 1.98, 0.2);
+    const valleyGeo = makeHollowRibGeo(2.08, 2.16, 1.56, 1.88, 0.2);
     const ribCount = 9;
     const ribs: THREE.Mesh[] = [];
     for (let i = 0; i < ribCount; i++) {
       const isPeak = i % 2 === 0;
-      const rw = isPeak ? 2.24 : 2.02;
-      const rh = isPeak ? 2.28 : 2.12;
-      const rib = new THREE.Mesh(
-        new THREE.BoxGeometry(rw, rh, 0.24),
-        isPeak ? ribMatA : ribMatB
-      );
+      const rib = new THREE.Mesh(isPeak ? peakGeo : valleyGeo, isPeak ? ribMatA : ribMatB);
       rib.castShadow = true;
       root.add(rib);
       ribs.push(rib);
     }
-    const turntable = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.06, 1.06, 0.14, 16),
-      new THREE.MeshStandardMaterial({ color: '#453e37', roughness: 0.85, metalness: 0.5 })
+
+    // Rotating circular gangway turntable plate ("блин") with side guard handrails & overhead lamp
+    const turntable = new THREE.Group();
+    const plate = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.06, 1.06, 0.06, 20),
+      new THREE.MeshStandardMaterial({ map: tex.salonFloor, color: '#524b43', roughness: 0.82, metalness: 0.45 })
     );
+    plate.receiveShadow = true;
+    turntable.add(plate);
+    const ringTrim = new THREE.Mesh(
+      new THREE.TorusGeometry(1.04, 0.028, 6, 24),
+      new THREE.MeshStandardMaterial({ color: '#1f1d1a', roughness: 0.92 })
+    );
+    ringTrim.rotation.x = Math.PI * 0.5;
+    ringTrim.position.y = 0.028;
+    turntable.add(ringTrim);
+    const railMat = new THREE.MeshStandardMaterial({ color: '#c4c7ca', roughness: 0.32, metalness: 0.82 });
+    const guardMat = new THREE.MeshStandardMaterial({ color: '#3b3630', roughness: 0.85, metalness: 0.35 });
+    for (const sx of [-1, 1]) {
+      // Side curved skirt panel + twin stanchions & horizontal handrail (keeps center x ∈ [-0.74, +0.74] 100% open!)
+      const gx = sx * 0.82;
+      const skirt = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.52, 0.72), guardMat);
+      skirt.position.set(gx, 0.29, 0);
+      turntable.add(skirt);
+      for (const gz of [-0.34, 0.34]) {
+        const st = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.96, 6), railMat);
+        st.position.set(gx - sx * 0.02, 0.51, gz);
+        turntable.add(st);
+      }
+      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.72, 6), railMat);
+      bar.rotation.x = Math.PI * 0.5;
+      bar.position.set(gx - sx * 0.02, 0.98, 0);
+      turntable.add(bar);
+    }
+    const bellowsLampMat = new THREE.MeshStandardMaterial({
+      color: '#ffe8be',
+      emissive: '#ffd48a',
+      emissiveIntensity: 0.5,
+      roughness: 0.3,
+    });
+    const bLamp = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.04, 12), bellowsLampMat);
+    bLamp.position.set(0, 2.02, 0);
+    turntable.add(bLamp);
     root.add(turntable);
-    bellows = { ribs, frontCarIdx: 0, rearCarIdx: 1, turntable };
+    bellows = { ribs, frontCarIdx: 0, rearCarIdx: 1, turntable, lampMat: bellowsLampMat };
   } else if (spec.id === 'tk01_sme') {
     // Two coupled TK-01 cars: offsets [2.2, 8.8, 14.4, 21.0]
     const useCustom = Boolean(customLivery);
@@ -2832,6 +3018,7 @@ export function buildTram(
         routeText: routeLabel,
         routeNum,
         isPlayer: false,
+        hasInteriorLight: isPlayer,
         extraPatch: true,
         doorPositionsZ: [-3.4, 3.4],
         doorIndexStart: 2,
@@ -2895,8 +3082,13 @@ export function buildTram(
     car.group.add(car.collector.pivot);
     cars.push(car);
     root.add(car.group);
+  } else if (spec.id === 'tk04') {
+    // ТК-04 «Спектр» (2002): offsets [3.1, 11.5] -> 8.4m wheelbase, center 7.3m behind headS
+    const car = buildTk04(spec, routeNum, routeLabel, isPlayer, tex, routeTextures, lv);
+    cars.push(car);
+    root.add(car.group);
   } else if (isStk) {
-    // СТК-002 (Чистый / С грязью): offsets [3.25, 12.35] -> exact 9.1m wheelbase, center 7.8m behind headS
+    // СТК-002 (Чистый / С грязью): offsets [3.5, 12.1] -> 8.6m wheelbase, center 7.8m behind headS
     const car = buildStk002(spec, routeNum, routeLabel, isPlayer, tex, routeTextures, lv, isDirty);
     cars.push(car);
     root.add(car.group);
@@ -3292,11 +3484,22 @@ export function updateTramPose(
     const isBraking = notch < 0 && Math.abs(speedMs) > 0.18;
     const tlEmit = isBraking ? 3.2 : headlightsOn ? 1.25 : 0.45;
     for (const m of car.taillightMats) m.emissiveIntensity = tlEmit;
-    const salonEmit = headlightsOn ? 1.05 + darkness * 0.95 : 0.12 + darkness * 0.52;
-    for (const m of car.salonMats) m.emissiveIntensity = salonEmit;
+    const salonManual = service?.salonLightLevel;
+    const salonWarm = service?.salonLightWarm ?? true;
+    const salonTintHex = salonWarm ? 0xffdfa0 : 0xe4f0ff;
+    const salonEmit =
+      salonManual !== undefined
+        ? THREE.MathUtils.clamp(salonManual, 0, 1) * (1.35 + darkness * 0.9)
+        : headlightsOn
+          ? 1.05 + darkness * 0.95
+          : 0.12 + darkness * 0.52;
+    for (const m of car.salonMats) {
+      m.emissive.setHex(salonTintHex);
+      m.emissiveIntensity = salonEmit;
+    }
     if (car.salon) {
       const tNow = service ? service.simTime : rig.beaconPhase;
-      updateSalonRig(car.salon, passengerRatio, darkness, headlightsOn, tNow, speedMs, rollBounce);
+      updateSalonRig(car.salon, passengerRatio, darkness, headlightsOn, tNow, speedMs, rollBounce, salonManual, salonWarm);
     }
 
     if (car.lightRig) {
@@ -3315,7 +3518,7 @@ export function updateTramPose(
         // Positive curvature = turning left (-X), negative = turning right (+X)
         curveAimX = THREE.MathUtils.clamp(-ahead.curvature * 320, -8.5, 8.5);
       }
-      updateTramLightRig(car.lightRig, hlMode, darkness, isBraking, maxDoor, curveAimX, wetness, dt);
+      updateTramLightRig(car.lightRig, hlMode, darkness, isBraking, maxDoor, curveAimX, wetness, dt, salonManual, salonWarm);
     }
 
     if (car.headlightSpot) {
@@ -3703,8 +3906,15 @@ export function updateTramPose(
     }
     if (rig.bellows.turntable) {
       const cb = rig.bogies[1].group;
-      rig.bellows.turntable.position.set(cb.position.x, cb.position.y + 0.78, cb.position.z);
+      rig.bellows.turntable.position.set(cb.position.x, cb.position.y + 0.8, cb.position.z);
       rig.bellows.turntable.quaternion.copy(cb.quaternion);
+    }
+    if (rig.bellows.lampMat) {
+      const sm = service?.salonLightLevel;
+      const sw = service?.salonLightWarm ?? true;
+      const eff = sm !== undefined ? THREE.MathUtils.clamp(sm, 0, 1) : THREE.MathUtils.clamp(Math.max(headlightsOn ? 0.68 : 0.16, darkness * 0.92), 0, 1);
+      rig.bellows.lampMat.emissive.setHex(sw ? 0xffdfa0 : 0xe4f0ff);
+      rig.bellows.lampMat.emissiveIntensity = eff * (1.75 + darkness * 0.45);
     }
   }
 

@@ -222,6 +222,9 @@ export class TramAudio {
     } else if (profile === 'ao88') {
       this.motorOsc1.type = 'sawtooth';
       this.motorOsc2.type = 'square';
+    } else if (profile === 'tisu') {
+      this.motorOsc1.type = 'triangle';
+      this.motorOsc2.type = 'sawtooth';
     } else {
       this.motorOsc1.type = 'sawtooth';
       this.motorOsc2.type = 'triangle';
@@ -265,6 +268,12 @@ export class TramAudio {
       spanFreq = 320;
       ratio2 = 1.33;
       gainScale = 0.06;
+    } else if (this.profile === 'tisu') {
+      // Iconic early-2000s thyristor-pulse (ТИСУ) hum & harmonic whine (ТК-04 «Спектр»)
+      baseFreq = 118;
+      spanFreq = 395;
+      ratio2 = 1.414;
+      gainScale = 0.056;
     } else if (this.profile === 'vvvf') {
       // Smooth modern asynchronous IGBT/VVVF inverter musical sweep (СТК-002)
       baseFreq = 165;
@@ -292,7 +301,9 @@ export class TramAudio {
         ? 0.036 + Math.sin(now * 24) * 0.008
         : this.profile === 'ao88'
           ? 0.016
-          : 0.008;
+          : this.profile === 'tisu'
+            ? 0.012
+            : 0.008;
     this.mgOsc?.frequency.setTargetAtTime(
       this.profile === 'service' ? 84 + speedFrac * 10 : 112,
       now,

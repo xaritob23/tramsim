@@ -7,8 +7,10 @@ export interface SalonRig {
   passengers: { group: THREE.Group; phase: number; baseY: number; isStanding: boolean }[];
   /** Interior ceiling lamp materials whose emissive intensity scales at dusk / headlights */
   lampMats: THREE.MeshStandardMaterial[];
-  /** Optional warm interior PointLight (only placed on player lead car for performance) */
+  /** Optional interior PointLight (kept for compatibility) */
   interiorLight?: THREE.PointLight;
+  /** All interior PointLights in this car/section (e.g. twin lights on long 15.6 m СТК-002) */
+  interiorLights?: THREE.PointLight[];
 }
 
 function rngFrom(seed: number): () => number {
@@ -333,6 +335,11 @@ export interface StandardSalonOptions {
   ceilY: number;
   style: 'vintage' | 'artic' | 'ao88';
   hasFrontCab: boolean;
+  /** True when this end opens into an articulated bellows gangway (extend floor/ceiling & keep clear!) */
+  openFront?: boolean;
+  openRear?: boolean;
+  /** Spawn a real interior PointLight even on trailing sections of a player consist */
+  hasInteriorLight?: boolean;
   doorPositionsZ: number[];
   doorWidth: number;
   isPlayer: boolean;
@@ -342,12 +349,16 @@ export interface StandardSalonOptions {
 
 /** Populate detailed interior & dynamic 3D passengers for ТК-01, ТС-02, СМЕ, and АО-88 */
 export function populateStandardSalon(group: THREE.Group, opts: StandardSalonOptions): SalonRig {
-  const { length: L, width: W, floorY, ceilY, style, hasFrontCab, doorPositionsZ, doorWidth, isPlayer, seed, tex } = opts;
+  const { length: L, width: W, floorY, ceilY, style, hasFrontCab, openFront, openRear, hasInteriorLight, doorPositionsZ, doorWidth, isPlayer, seed, tex } = opts;
   const hW = W * 0.5;
-  const zStart = -L * 0.5 + (hasFrontCab ? 1.55 : 0.48);
-  const zEnd = L * 0.5 - 0.52;
+  const zStart = -L * 0.5 + (hasFrontCab ? 1.55 : openFront ? 0.55 : 0.48);
+  const zEnd = L * 0.5 - (openRear ? 0.55 : 0.52);
   const len = zEnd - zStart;
   const zMid = (zStart + zEnd) * 0.5;
+  const deckZ0 = openFront ? -L * 0.5 - 0.04 : zStart - 0.05;
+  const deckZ1 = openRear ? L * 0.5 + 0.04 : zEnd + 0.05;
+  const deckLen = deckZ1 - deckZ0;
+  const deckMid = (deckZ0 + deckZ1) * 0.5;
   const lampMats: THREE.MeshStandardMaterial[] = [];
   const passengers: SalonRig['passengers'] = [];
 
@@ -356,19 +367,19 @@ export function populateStandardSalon(group: THREE.Group, opts: StandardSalonOpt
     color: style === 'vintage' ? '#6b6052' : '#585c60',
     roughness: 0.9,
   });
-  const floorOverlay = new THREE.Mesh(new THREE.PlaneGeometry(W - 0.24, len + 0.1), floorMat);
+  const floorOverlay = new THREE.Mesh(new THREE.PlaneGeometry(W - 0.24, deckLen), floorMat);
   floorOverlay.rotation.x = -Math.PI * 0.5;
-  floorOverlay.position.set(0, floorY + 0.048, zMid);
+  floorOverlay.position.set(0, floorY + 0.048, deckMid);
   group.add(floorOverlay);
 
-  // Cream/ivory inner ceiling liner
+  // Cream/ivory inner ceiling liner (runs flush into articulated bellows portal when open!)
   const ceilMat = new THREE.MeshStandardMaterial({
     color: style === 'vintage' ? '#d4c8aa' : '#cfd2cc',
     roughness: 0.85,
   });
-  const ceilPlane = new THREE.Mesh(new THREE.PlaneGeometry(W - 0.24, len + 0.1), ceilMat);
+  const ceilPlane = new THREE.Mesh(new THREE.PlaneGeometry(W - 0.24, deckLen), ceilMat);
   ceilPlane.rotation.x = Math.PI * 0.5;
-  ceilPlane.position.set(0, ceilY - 0.005, zMid);
+  ceilPlane.position.set(0, ceilY - 0.005, deckMid);
   group.add(ceilPlane);
 
   const chromeMat = new THREE.MeshStandardMaterial({ color: '#c4c7ca', roughness: 0.34, metalness: 0.82 });
@@ -538,13 +549,15 @@ export function populateStandardSalon(group: THREE.Group, opts: StandardSalonOpt
   }
 
   let interiorLight: THREE.PointLight | undefined;
-  if (isPlayer) {
-    interiorLight = new THREE.PointLight('#ffe0a6', 0.9, 9.5, 1.5);
-    interiorLight.position.set(0, ceilY - 0.25, zMid);
+  const interiorLights: THREE.PointLight[] = [];
+  if (isPlayer || hasInteriorLight) {
+    interiorLight = new THREE.PointLight('#ffe0a6', 1.4, 13.5, 1.25);
+    interiorLight.position.set(0, ceilY - 0.22, zMid);
     group.add(interiorLight);
+    interiorLights.push(interiorLight);
   }
 
-  return { passengers, lampMats, interiorLight };
+  return { passengers, lampMats, interiorLight, interiorLights };
 }
 
 /** Populate original fictional СТК-002 (КТЗ) warm-modern salon with oak ceiling slats, copper-amber handrails & cantilevered seats */
@@ -721,13 +734,259 @@ export function populateStkSalon(
   }
 
   let interiorLight: THREE.PointLight | undefined;
+  const interiorLights: THREE.PointLight[] = [];
   if (isPlayer) {
-    interiorLight = new THREE.PointLight('#fff4e2', 1.35, 13.0, 1.35);
-    interiorLight.position.set(0, ceilY - 0.25, zMid);
-    group.add(interiorLight);
+    for (const lz of [-2.6, 3.6]) {
+      const pl = new THREE.PointLight('#fff4e2', 1.6, 13.5, 1.2);
+      pl.position.set(0, ceilY - 0.22, lz);
+      group.add(pl);
+      interiorLights.push(pl);
+      if (!interiorLight) interiorLight = pl;
+    }
   }
 
-  return { passengers, lampMats, interiorLight };
+  return { passengers, lampMats, interiorLight, interiorLights };
+}
+
+/** Populate authentic early-2000s ТК-04 «Спектр» high-floor salon (1+2 blue contoured seats, yellow grab rails, twin ceiling lamps, step-well cutouts) */
+export function populateTk04Salon(
+  group: THREE.Group,
+  floorY: number,
+  ceilY: number,
+  doorways: { z: number; w: number }[],
+  isPlayer: boolean,
+  tex: TextureLibrary,
+  routeNum: string,
+  routeLabel: string
+): SalonRig {
+  const deckZ0 = -6.70;
+  const deckZ1 = 6.70;
+  const zStart = -5.20;
+  const zEnd = 6.50;
+  const deckLen = deckZ1 - deckZ0;
+  const deckMid = (deckZ0 + deckZ1) * 0.5;
+  const lampMats: THREE.MeshStandardMaterial[] = [];
+  const passengers: SalonRig['passengers'] = [];
+
+  // Light speckled 2000s speckled-grey "autolin" anti-slip flooring, cleanly cutout around the 4 right-side step-wells (x ∈ [0.76, 1.20])!
+  const floorMat = new THREE.MeshStandardMaterial({ map: tex.salonFloor, color: '#6b737b', roughness: 0.84 });
+  const mainFloorW = 1.94; // spans x ∈ [-1.18, +0.76]
+  const mainFloor = new THREE.Mesh(new THREE.PlaneGeometry(mainFloorW, deckLen), floorMat);
+  mainFloor.rotation.x = -Math.PI * 0.5;
+  mainFloor.position.set(-1.18 + mainFloorW * 0.5, floorY + 0.02, deckMid);
+  group.add(mainFloor);
+
+  const sortedDoors = [...doorways].sort((a, b) => a.z - b.z);
+  let curZ = deckZ0;
+  const addRightFloorSeg = (za: number, zb: number) => {
+    const segL = zb - za;
+    if (segL < 0.04) return;
+    const strip = new THREE.Mesh(new THREE.PlaneGeometry(0.42, segL), floorMat);
+    strip.rotation.x = -Math.PI * 0.5;
+    strip.position.set(0.97, floorY + 0.02, (za + zb) * 0.5);
+    group.add(strip);
+  };
+  for (const dw of sortedDoors) {
+    addRightFloorSeg(curZ, dw.z - dw.w * 0.5);
+    curZ = dw.z + dw.w * 0.5;
+  }
+  addRightFloorSeg(curZ, deckZ1);
+
+  // Clean off-white 2000s laminated plastic ceiling + grey side cove trim
+  const ceilMat = new THREE.MeshStandardMaterial({ color: '#e6eaee', roughness: 0.58, metalness: 0.06 });
+  const ceil = new THREE.Mesh(new THREE.PlaneGeometry(2.32, deckLen), ceilMat);
+  ceil.rotation.x = Math.PI * 0.5;
+  ceil.position.set(0, ceilY - 0.005, deckMid);
+  group.add(ceil);
+  const coveMat = new THREE.MeshStandardMaterial({ color: '#c4cbd2', roughness: 0.62 });
+  for (const sx of [-1, 1]) {
+    const cove = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.07, deckLen - 0.2), coveMat);
+    cove.position.set(sx * 1.08, ceilY - 0.04, deckMid);
+    group.add(cove);
+  }
+
+  // Iconic bright yellow powder-coated 2000s handrails + cobalt-blue contoured vandal-resistant seats
+  const railMat = new THREE.MeshStandardMaterial({ color: '#e5b31a', roughness: 0.34, metalness: 0.26 });
+  const aluMat = new THREE.MeshStandardMaterial({ color: '#adb6bf', roughness: 0.38, metalness: 0.64 });
+  const darkMetalMat = new THREE.MeshStandardMaterial({ color: '#2b323a', roughness: 0.58, metalness: 0.55 });
+  const seatShellMat = new THREE.MeshStandardMaterial({ color: '#215896', roughness: 0.48, metalness: 0.1 });
+  const cushionMat = new THREE.MeshStandardMaterial({ color: '#1b3f6b', roughness: 0.86 });
+  const glassPartMat = new THREE.MeshStandardMaterial({
+    color: '#9fc0cc',
+    transparent: true,
+    opacity: 0.22,
+    roughness: 0.1,
+    depthWrite: false,
+  });
+
+  // Semi-open 2000s glass-and-aluminium driver cab partition at z = -5.50 (keeps front door vestibule at z = -6.10 clear!)
+  const partZ = -5.50;
+  const partH = ceilY - floorY;
+  const cabW = 1.46; // x ∈ [-1.18, +0.28]
+  const cabCx = -1.18 + cabW * 0.5;
+  const lowerPart = new THREE.Mesh(new THREE.BoxGeometry(cabW, 0.86, 0.05), aluMat);
+  lowerPart.position.set(cabCx, floorY + 0.43, partZ);
+  const upperGlass = new THREE.Mesh(new THREE.BoxGeometry(cabW - 0.08, partH - 0.96, 0.024), glassPartMat);
+  upperGlass.position.set(cabCx, floorY + 0.88 + (partH - 0.96) * 0.5, partZ);
+  const partFrameTop = new THREE.Mesh(new THREE.BoxGeometry(cabW, 0.07, 0.06), darkMetalMat);
+  partFrameTop.position.set(cabCx, ceilY - 0.04, partZ);
+  const partPost = new THREE.Mesh(new THREE.BoxGeometry(0.055, partH, 0.06), darkMetalMat);
+  partPost.position.set(0.28, floorY + partH * 0.5, partZ);
+  // Longitudinal divider separating driver from front entry step-well
+  const sideDivLen = 1.12;
+  const sideDivLow = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.86, sideDivLen), aluMat);
+  sideDivLow.position.set(0.28, floorY + 0.43, partZ - sideDivLen * 0.5);
+  const sideDivGlass = new THREE.Mesh(new THREE.BoxGeometry(0.022, partH - 0.96, sideDivLen - 0.06), glassPartMat);
+  sideDivGlass.position.set(0.28, floorY + 0.88 + (partH - 0.96) * 0.5, partZ - sideDivLen * 0.5);
+  group.add(lowerPart, upperGlass, partFrameTop, partPost, sideDivLow, sideDivGlass);
+
+  // Amber LED interior "running line" passenger information display above cab partition
+  if (isPlayer) {
+    const ledBox = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.16, 0.06), darkMetalMat);
+    ledBox.position.set(-0.22, ceilY - 0.16, partZ + 0.05);
+    group.add(ledBox);
+    const ledMat = new THREE.MeshBasicMaterial({ color: '#ff9d1c' });
+    const ledStrip = new THREE.Mesh(new THREE.PlaneGeometry(1.06, 0.085), ledMat);
+    ledStrip.position.set(-0.22, ceilY - 0.16, partZ + 0.082);
+    ledStrip.name = `tk04_led_${routeNum}_${routeLabel.slice(0, 8)}`;
+    group.add(ledStrip);
+  }
+
+  // Interior grey lower side-wall wainscoting panels (left solid, right between doorways)
+  const wainMat = new THREE.MeshStandardMaterial({ color: '#b7c0c8', roughness: 0.72 });
+  const leftWain = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.78, deckLen - 0.2), wainMat);
+  leftWain.position.set(-1.17, floorY + 0.39, deckMid);
+  group.add(leftWain);
+
+  const inDoorway = (z: number, pad = 0.26) => doorways.some((d) => Math.abs(z - d.z) < d.w * 0.5 + pad);
+
+  // Modesty glass & yellow stanchion screens flanking each of the 4 step-wells
+  for (const dw of sortedDoors) {
+    for (const sgn of [-1, 1]) {
+      const gz = dw.z + sgn * (dw.w * 0.5 + 0.05);
+      if (gz < deckZ0 + 0.12 || gz > deckZ1 - 0.12) continue;
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, partH, 7), railMat);
+      pole.position.set(0.74, floorY + partH * 0.5, gz);
+      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.44, 6), railMat);
+      bar.rotation.z = Math.PI * 0.5;
+      bar.position.set(0.96, floorY + 0.96, gz);
+      const modGlass = new THREE.Mesh(new THREE.BoxGeometry(0.40, 0.62, 0.018), glassPartMat);
+      modGlass.position.set(0.96, floorY + 0.62, gz);
+      group.add(pole, bar, modGlass);
+    }
+  }
+
+  // Leaning cushion bar in the central standing bay between doors 1 & 2 (z ∈ [-0.72, +0.72])
+  const leanPad = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.28, 1.06), cushionMat);
+  leanPad.position.set(1.06, floorY + 0.92, 0);
+  const leanRail = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.017, 1.12, 6), railMat);
+  leanRail.rotation.x = Math.PI * 0.5;
+  leanRail.position.set(1.02, floorY + 1.14, 0);
+  group.add(leanPad, leanRail);
+
+  const seatSlots: { x: number; z: number; yaw: number }[] = [];
+  const addSeat = (x: number, z: number, facingBack = false) => {
+    const dir = facingBack ? -1 : 1;
+    const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.036, 0.40, 6), darkMetalMat);
+    ped.position.set(x, floorY + 0.20, z);
+    const shell = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.065, 0.40), seatShellMat);
+    shell.position.set(x, floorY + 0.42, z - 0.01 * dir);
+    const pad = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.028, 0.34), cushionMat);
+    pad.position.set(x, floorY + 0.462, z - 0.01 * dir);
+    const back = new THREE.Mesh(new THREE.BoxGeometry(0.41, 0.48, 0.055), seatShellMat);
+    back.position.set(x, floorY + 0.67, z + 0.175 * dir);
+    back.rotation.x = -0.15 * dir;
+    const grab = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.34, 5), railMat);
+    grab.rotation.z = Math.PI * 0.5;
+    grab.position.set(x, floorY + 0.94, z + 0.195 * dir);
+    group.add(ped, shell, pad, back, grab);
+    seatSlots.push({ x, z: z + 0.01 * dir, yaw: facingBack ? Math.PI : 0 });
+  };
+
+  // Classic 2000s 2+1 seating layout: double row on left (x = -0.92, -0.46), single row on right (x = +0.86)
+  for (let z = zStart + 0.52; z <= zEnd - 0.65; z += 0.86) {
+    // Keep inner aisle seat clear directly opposite central doors for wide 2000s standing bay
+    addSeat(-0.92, z);
+    if (Math.abs(z) > 1.85) {
+      addSeat(-0.46, z);
+    }
+    if (!inDoorway(z, 0.36) && Math.abs(z) > 0.78) {
+      addSeat(0.86, z);
+    }
+  }
+  // Rear 3-seat bench facing forward right under the back window
+  for (const rx of [-0.78, -0.26, 0.26]) {
+    addSeat(rx, zEnd - 0.32, false);
+  }
+
+  // Twin overhead yellow grab rails + dual luminous 2000s fluorescent ceiling lamp strips
+  const poleZs: number[] = [];
+  for (let z = -4.2; z <= 4.8; z += 2.2) {
+    if (!inDoorway(z, 0.2)) poleZs.push(z);
+  }
+  addOverheadRailsAndLamps(
+    group,
+    zStart + 0.2,
+    zEnd - 0.3,
+    floorY,
+    ceilY,
+    [-0.42, 0.42],
+    poleZs,
+    -0.22,
+    railMat,
+    lampMats,
+    true
+  );
+
+  // Standing passenger slots in aisle & central standing bay
+  const standSlots: { x: number; z: number; yaw: number }[] = [];
+  for (let z = -4.0; z <= 4.8; z += 0.74) {
+    standSlots.push({
+      x: (Math.abs(z) < 1.6 ? 0.08 : 0.22) + Math.sin(z * 3.1) * 0.16,
+      z,
+      yaw: Math.cos(z * 2.4) * 1.5,
+    });
+  }
+  const rng = rngFrom(2004);
+  const shuffle = <T,>(arr: T[]) => {
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+  };
+  shuffle(seatSlots);
+  shuffle(standSlots);
+
+  const maxSeated = Math.min(seatSlots.length, isPlayer ? 20 : 3);
+  const maxStand = Math.min(standSlots.length, isPlayer ? 9 : 1);
+  for (let i = 0; i < maxSeated; i++) {
+    const sl = seatSlots[i];
+    const p = buildSalonPassenger(2004 + i * 31, true, sl.yaw);
+    p.position.set(sl.x, floorY + 0.025, sl.z);
+    group.add(p);
+    passengers.push({ group: p, phase: i * 1.17, baseY: floorY + 0.025, isStanding: false });
+  }
+  for (let i = 0; i < maxStand; i++) {
+    const sl = standSlots[i];
+    const p = buildSalonPassenger(5004 + i * 37, false, sl.yaw);
+    p.position.set(sl.x, floorY + 0.025, sl.z);
+    group.add(p);
+    passengers.push({ group: p, phase: i * 1.63 + 0.3, baseY: floorY + 0.025, isStanding: true });
+  }
+
+  let interiorLight: THREE.PointLight | undefined;
+  const interiorLights: THREE.PointLight[] = [];
+  if (isPlayer) {
+    for (const lz of [-2.4, 3.2]) {
+      const pl = new THREE.PointLight('#fff6e8', 1.65, 13.5, 1.2);
+      pl.position.set(0, ceilY - 0.22, lz);
+      group.add(pl);
+      interiorLights.push(pl);
+      if (!interiorLight) interiorLight = pl;
+    }
+  }
+
+  return { passengers, lampMats, interiorLight, interiorLights };
 }
 
 /** Populate СВ-04 enclosed cab interior & high-vis repair crew */
@@ -784,7 +1043,7 @@ export function populateServiceCrew(
   return { passengers, lampMats, interiorLight };
 }
 
-/** Update passenger visibility, gentle sway & warm dusk salon glow */
+/** Update passenger visibility, gentle sway & configurable interior salon lighting */
 export function updateSalonRig(
   salon: SalonRig,
   passengerRatio: number,
@@ -792,7 +1051,9 @@ export function updateSalonRig(
   headlights: boolean,
   simTime: number,
   speedMs: number,
-  rollBounce: number
+  rollBounce: number,
+  manualLevel?: number,
+  warm = true
 ): void {
   const total = salon.passengers.length;
   const clamped = Math.max(0, Math.min(1, passengerRatio));
@@ -810,11 +1071,24 @@ export function updateSalonRig(
     }
   }
 
-  const glow = Math.max(headlights ? 0.85 : 0.28, nightAmount * 1.45);
+  const eff =
+    manualLevel !== undefined
+      ? THREE.MathUtils.clamp(manualLevel, 0, 1)
+      : THREE.MathUtils.clamp(Math.max(headlights ? 0.68 : 0.16, nightAmount * 0.92), 0, 1);
+  const tintHex = warm ? 0xffdfa0 : 0xe4f0ff;
+  const glow = eff * (1.75 + nightAmount * 0.45);
   for (const m of salon.lampMats) {
+    m.emissive.setHex(tintHex);
     m.emissiveIntensity = glow;
   }
-  if (salon.interiorLight) {
-    salon.interiorLight.intensity = headlights || nightAmount > 0.25 ? 0.65 + nightAmount * 1.35 : 0.35;
+  const intensity = eff > 0.005 ? eff * (3.2 + nightAmount * 1.8) : 0;
+  const lights = salon.interiorLights && salon.interiorLights.length > 0
+    ? salon.interiorLights
+    : salon.interiorLight
+      ? [salon.interiorLight]
+      : [];
+  for (const pl of lights) {
+    pl.color.setHex(tintHex);
+    pl.intensity = intensity;
   }
 }

@@ -63,6 +63,7 @@ export interface UiCallbacks {
   onToggleDoor: (doorIndex: number) => void;
   onBell: () => void;
   onToggleLights: () => void;
+  onSetSalonLight: (patch: { auto?: boolean; level?: number; warm?: boolean }) => void;
   onToggleWipers: () => void;
   onTogglePantograph: () => void;
   onToggleReverser: () => void;
@@ -167,6 +168,14 @@ export class SimUI {
   private sysDoors = document.getElementById('sys-doors')!;
   private sysBell = document.getElementById('sys-bell')!;
   private sysLights = document.getElementById('sys-lights')!;
+  private sysSalon = document.getElementById('sys-salon')!;
+  private salonPop = document.getElementById('salon-light-pop')!;
+  private salonPopVal = document.getElementById('salon-pop-val')!;
+  private salonSlider = document.getElementById('salon-brightness') as HTMLInputElement;
+  private salonAutoBtn = document.getElementById('salon-auto')!;
+  private salonOffBtn = document.getElementById('salon-off')!;
+  private salonWarmBtn = document.getElementById('salon-tone-warm')!;
+  private salonCoolBtn = document.getElementById('salon-tone-cool')!;
   private sysSwitch = document.getElementById('sys-switch')!;
   private switchCard = document.getElementById('hud-switch-card')!;
   private swArrow = document.getElementById('hud-sw-arrow')!;
@@ -484,6 +493,21 @@ export class SimUI {
       this.cb.onToggleLights();
       this.refocusCanvas(e.currentTarget as HTMLElement);
     });
+    this.sysSalon.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.salonPop.classList.toggle('hidden');
+      this.refocusCanvas(e.currentTarget as HTMLElement);
+    });
+    this.salonPop.addEventListener('click', (e) => e.stopPropagation());
+    document.addEventListener('click', () => this.salonPop.classList.add('hidden'));
+    this.salonSlider.addEventListener('input', () => {
+      const pct = Number(this.salonSlider.value);
+      this.cb.onSetSalonLight({ auto: false, level: Math.max(0, Math.min(1, pct / 100)) });
+    });
+    this.salonAutoBtn.addEventListener('click', () => this.cb.onSetSalonLight({ auto: true }));
+    this.salonOffBtn.addEventListener('click', () => this.cb.onSetSalonLight({ auto: false, level: 0 }));
+    this.salonWarmBtn.addEventListener('click', () => this.cb.onSetSalonLight({ warm: true }));
+    this.salonCoolBtn.addEventListener('click', () => this.cb.onSetSalonLight({ warm: false }));
     const onSwClick = (e: Event) => {
       this.cb.onToggleSwitch();
       this.refocusCanvas(e.currentTarget as HTMLElement);
@@ -887,6 +911,24 @@ export class SimUI {
     this.sysLights.classList.toggle('high-beam', state.headlightMode === 2);
     this.sysLights.querySelector('span')!.textContent =
       state.headlightMode === 2 ? 'Дальний' : state.headlightMode === 1 ? 'Ближний' : 'Фары';
+    const pct = Math.round(state.salonLightLevel * 100);
+    const salonOn = state.salonLightAuto || state.salonLightLevel > 0.02;
+    this.sysSalon.classList.toggle('salon-warm', salonOn && state.salonLightWarm && !state.salonLightAuto);
+    this.sysSalon.classList.toggle('salon-cool', salonOn && !state.salonLightWarm && !state.salonLightAuto);
+    this.sysSalon.classList.toggle('active', state.salonLightAuto);
+    this.sysSalon.querySelector('span')!.textContent = state.salonLightAuto
+      ? 'Салон:А'
+      : pct === 0
+        ? 'Салон:0'
+        : `Салон ${pct}%`;
+    this.salonPopVal.textContent = state.salonLightAuto ? 'Авто' : pct === 0 ? 'Выкл' : `${pct}%`;
+    if (document.activeElement !== this.salonSlider) {
+      this.salonSlider.value = String(pct);
+    }
+    this.salonAutoBtn.classList.toggle('active', state.salonLightAuto);
+    this.salonOffBtn.classList.toggle('active', !state.salonLightAuto && pct === 0);
+    this.salonWarmBtn.classList.toggle('active', state.salonLightWarm);
+    this.salonCoolBtn.classList.toggle('active', !state.salonLightWarm);
     const sw = state.upcomingSwitch;
     this.sysSwitch.classList.toggle('switch-div', Boolean(sw?.diverging));
     this.sysSwitch.querySelector('span')!.textContent = sw

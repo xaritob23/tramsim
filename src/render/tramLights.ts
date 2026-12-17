@@ -518,7 +518,9 @@ export function updateTramLightRig(
   doorOpenFrac: number,
   curveAimX: number,
   wetness: number,
-  dt: number
+  dt: number,
+  salonManualLevel?: number,
+  salonWarm = true
 ): void {
   const { config } = rig;
   const isOn = mode > 0;
@@ -638,22 +640,36 @@ export function updateTramLightRig(
     rig.rearPool.scale.set(braking ? 1.25 : 1.0, 1, braking ? 1.45 : 1.0);
   }
 
-  // Warm interior salon spill on ground & local PointLight (brightens extra on right side when doors open!)
-  const salonStrength = THREE.MathUtils.clamp(
-    (isOn ? 0.14 : 0.04) + darkness * (isOn ? 0.52 : 0.26) + doorOpenFrac * 0.22,
-    0,
-    0.72
-  );
+  // Interior salon spill on ground & local PointLight (respects player salon lighting slider/toggle!)
+  const salonEff =
+    salonManualLevel !== undefined
+      ? THREE.MathUtils.clamp(salonManualLevel, 0, 1)
+      : undefined;
+  const spillHex = salonWarm ? 0xffd48a : 0xdbeaff;
+  const salonStrength =
+    salonEff !== undefined
+      ? THREE.MathUtils.clamp(salonEff * (0.22 + darkness * 0.56 + doorOpenFrac * 0.22), 0, 0.78)
+      : THREE.MathUtils.clamp(
+          (isOn ? 0.14 : 0.04) + darkness * (isOn ? 0.52 : 0.26) + doorOpenFrac * 0.22,
+          0,
+          0.72
+        );
   for (let i = 0; i < rig.salonPools.length; i++) {
     const m = rig.salonPools[i];
     const isDoorSide = i === 1;
     const op = salonStrength * (isDoorSide ? 0.78 + doorOpenFrac * 0.65 : 0.58);
-    (m.material as THREE.MeshBasicMaterial).opacity = THREE.MathUtils.clamp(op, 0, 0.58);
-    m.visible = op > 0.03;
+    const mat = m.material as THREE.MeshBasicMaterial;
+    mat.color.setHex(spillHex);
+    mat.opacity = THREE.MathUtils.clamp(op, 0, 0.58);
+    m.visible = op > 0.015;
   }
   if (rig.salonLight) {
-    rig.salonLight.intensity = isOn || darkness > 0.15
-      ? (darkness * 16 + doorOpenFrac * 7.5 + (isOn ? 2.5 : 0))
-      : 0;
+    rig.salonLight.color.setHex(spillHex);
+    rig.salonLight.intensity =
+      salonEff !== undefined
+        ? salonEff * (3.5 + darkness * 18 + doorOpenFrac * 8.5)
+        : isOn || darkness > 0.15
+          ? darkness * 16 + doorOpenFrac * 7.5 + (isOn ? 2.5 : 0)
+          : 0;
   }
 }

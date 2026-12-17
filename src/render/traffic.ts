@@ -14,6 +14,7 @@ export type { RouteTrackBundle };
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
 
 interface AiTram {
+  tramId: TramId;
   routeId: RouteId;
   rig: TramRig;
   track: TrackSpline;
@@ -60,6 +61,8 @@ export interface TrafficSystem {
   ) => void;
   getSameTrackAiS: (routeId: RouteId) => number[];
   getAllAiTramWorldXZ: () => { x: number; z: number; routeId: RouteId }[];
+  /** Syncs active AI pool when player changes tram (removes AI service tram if player drives it!) */
+  setPlayerTram: (playerTramId: TramId) => void;
   dispose: () => void;
 }
 
@@ -680,12 +683,14 @@ export function createSharedTrafficSystem(
   const vehicles: RoadVehicle[] = [];
   const barges: RiverBarge[] = [];
 
-  // Diverse pool featuring ALL trams including fictional СТК-002 (clean & dirty!)
-  const allPool: TramId[] = ['stk002', 'stk002_dirty', 'ts02', 'tk01', 'ao88', 'tk01_sme', 'sv04'];
+  // Diverse passenger pool; service tram (sv04) is unique — NEVER spawned as AI when the player drives it!
+  const passengerPool: TramId[] = ['tk04', 'stk002', 'stk002_dirty', 'ts02', 'tk01', 'ao88', 'tk01_sme'];
+  const playerIsService = Boolean(TRAM_SPECS[playerTramId].isService);
   const preferredPool: TramId[] = [
-    ...allPool.filter((id) => id !== playerTramId),
-    playerTramId,
+    ...passengerPool.filter((id) => id !== playerTramId),
+    ...(playerIsService ? [] : [playerTramId]),
   ];
+  let serviceBotSpawned = playerIsService;
   let poolCursor = 0;
 
   const initBundle = bundles.get(initialPlayerRoute);
@@ -704,7 +709,14 @@ export function createSharedTrafficSystem(
 
     // 1. Spawn AI trams well-separated in world space across shared corridors
     for (let i = 0; i < route.aiTramCount; i++) {
-      const id = preferredPool[poolCursor++ % preferredPool.length];
+      let id: TramId;
+      if (!serviceBotSpawned && poolCursor === 5) {
+        id = 'sv04';
+        serviceBotSpawned = true;
+        poolCursor++;
+      } else {
+        id = preferredPool[poolCursor++ % preferredPool.length];
+      }
       const tSpec = TRAM_SPECS[id];
       const rig = buildTram(tSpec, tex, route.number, route.shortName.slice(0, 14), false);
       root.add(rig.root);
@@ -721,6 +733,7 @@ export function createSharedTrafficSystem(
       }
       occupiedTramPos.push(tramTrack.sample(startS, _tmpSmp).basePos.clone());
       aiTrams.push({
+        tramId: id,
         routeId,
         rig,
         track: tramTrack,
@@ -1024,10 +1037,22 @@ export function createSharedTrafficSystem(
     }
   };
 
+  const setPlayerTram = (newPlayerTramId: TramId) => {
+    if (!TRAM_SPECS[newPlayerTramId].isService) return;
+    for (let i = aiTrams.length - 1; i >= 0; i--) {
+      if (TRAM_SPECS[aiTrams[i].tramId].isService) {
+        root.remove(aiTrams[i].rig.root);
+        aiTrams[i].rig.dispose();
+        aiTrams.splice(i, 1);
+      }
+    }
+  };
+
   return {
     root,
     aiTrams,
     update,
+    setPlayerTram,
     getSameTrackAiS: (routeId: RouteId) =>
       aiTrams.filter((a) => a.routeId === routeId && a.isSameTrack).map((a) => a.s),
     getAllAiTramWorldXZ: () =>
