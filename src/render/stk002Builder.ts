@@ -354,14 +354,23 @@ export function buildStk002(
     roughness: isDirty ? 0.96 : 0.62,
     metalness: isDirty ? 0.06 : 0.28,
   });
-  const glassMat = new THREE.MeshPhysicalMaterial({
-    color: isDirty ? '#2c3430' : '#1b2b33',
-    transparent: true,
-    opacity: isPlayer ? 0.34 : 0.62,
-    roughness: isDirty ? 0.36 : 0.08,
-    metalness: 0.12,
-    depthWrite: false,
-  });
+  const glassMat = isPlayer
+    ? new THREE.MeshPhysicalMaterial({
+        color: isDirty ? '#2c3430' : '#1b2b33',
+        transparent: true,
+        opacity: 0.34,
+        roughness: isDirty ? 0.36 : 0.08,
+        metalness: 0.12,
+        depthWrite: false,
+      })
+    : new THREE.MeshStandardMaterial({
+        color: isDirty ? '#2c3430' : '#1b2b33',
+        transparent: true,
+        opacity: 0.64,
+        roughness: isDirty ? 0.42 : 0.16,
+        metalness: 0.24,
+        depthWrite: false,
+      });
 
   // === 1. UNDERFRAME CHASSIS, LOW FLOOR & FLARED WHEEL-ARCH SKIRTS ===
   const chassis = new THREE.Mesh(new THREE.BoxGeometry(BODY_W - 0.12, 0.22, BODY_L - 0.8), skirtMat);

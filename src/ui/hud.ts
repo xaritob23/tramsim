@@ -935,13 +935,16 @@ export class SimUI {
     }
     this.sysPanto.classList.toggle('active', state.pantographTarget && state.pantographContact && !state.freeRoam);
     this.sysPanto.classList.toggle('warn', !state.freeRoam && (!state.pantographTarget || !state.pantographContact));
+    const isPoleTram = spec.id === 'tk01' || spec.id === 'tk01_sme' || spec.id === 'ts02';
     const pantoLabel = state.freeRoam
       ? 'Сложен'
-      : !state.pantographTarget
-        ? 'Пант. ↓'
-        : state.pantographContact
-          ? 'Пант. ↑'
-          : 'Пант. …';
+      : state.pantographDewired
+        ? 'Сход!'
+        : !state.pantographTarget
+          ? (isPoleTram ? 'Штанг. ↓' : 'Пант. ↓')
+          : state.pantographContact
+            ? (isPoleTram ? 'Штанг. ↑' : 'Пант. ↑')
+            : (isPoleTram ? 'Штанг. …' : 'Пант. …');
     this.sysPanto.querySelector('span')!.textContent = pantoLabel;
     this.sysWipers.classList.toggle('active', state.wipers);
     this.sysBell.classList.toggle('active', state.bellPulse > 0.15);

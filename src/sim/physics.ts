@@ -272,6 +272,8 @@ export class TramPhysics {
       pantographVel: 0,
       pantographBounceM: 0,
       pantographContact: true,
+      pantographDewired: false,
+      pantographDewireSide: 0,
     };
   }
 
@@ -582,15 +584,24 @@ export class TramPhysics {
 
     // --- Pantograph / current collector spring-damper & contact-wire dynamics ---
     {
-      const reqUp = state.pantographTarget && !state.freeRoam;
+      const isTrolleyPole = spec.id === 'tk01' || spec.id === 'tk01_sme' || spec.id === 'ts02';
+      if (state.freeRoam && state.pantographDewired) {
+        state.pantographDewired = false;
+        state.pantographDewireSide = 0;
+      }
+      const reqUp = state.pantographTarget && !state.freeRoam && !state.pantographDewired;
       const prevContact = state.pantographContact;
       const prevPos = state.pantographPos;
       // Static pneumatic/spring uplift presses past 1.0 against elastic overhead wire stop
       const subSteps = 3;
       const h = cdt / subSteps;
+      const maxPos = state.pantographDewired ? 1.24 : 1.06;
       for (let k = 0; k < subSteps; k++) {
         let acc = 0;
-        if (reqUp) {
+        if (state.pantographDewired) {
+          // Trolley retriever catches the sprung-up pole & softly pulls it down below wire level
+          acc += (0.68 - state.pantographPos) * 5.2 - state.pantographVel * 2.4;
+        } else if (reqUp) {
           // Real ~70 N static uplift toward 1.12; stiff damped catenary wire resists above 1.0
           acc += (1.12 - state.pantographPos) * 5.8 - state.pantographVel * 3.1;
           if (state.pantographPos > 1.0) {
@@ -609,10 +620,31 @@ export class TramPhysics {
           } else {
             state.pantographVel = 0;
           }
-        } else if (state.pantographPos > 1.06) {
-          state.pantographPos = 1.06;
-          state.pantographVel *= -0.15;
+        } else if (state.pantographPos > maxPos) {
+          state.pantographPos = maxPos;
+          state.pantographVel *= -0.18;
         }
+      }
+
+      // Realistic trolley-pole dewirement only on aggressive overspeeding through tight curves / jolts
+      const absCurvPole = Math.abs(sample.curvature);
+      const poleSpdKmh = Math.abs(state.speedMs) * 3.6;
+      if (
+        isTrolleyPole &&
+        !state.pantographDewired &&
+        prevContact &&
+        !state.freeRoam &&
+        ((absCurvPole > 0.023 && poleSpdKmh > 33) ||
+          (absCurvPole > 0.019 && poleSpdKmh > 30 && state.joltIntensity > 1.15))
+      ) {
+        state.pantographDewired = true;
+        // Centrifugal pull throws pole toward outside of curve (curvature > 0 turns right -> outside is left -1)
+        state.pantographDewireSide = sample.curvature >= 0 ? -1 : 1;
+        state.pantographTarget = false;
+        state.pantographVel = 2.4;
+        events.push({ type: 'spark_roof', intensity: 1.55, s: state.headS - 8.5 });
+        this.pantoWarnTimer = 3.2;
+        this.setAlert(state, 'Штанга сошла с провода! Снизьте скорость и нажмите P (З)', 'warn', 3.4, true);
       }
 
       // High-frequency sprung contact-shoe bounce (excited by rail jolts, catenary sag & airflow)
@@ -650,7 +682,7 @@ export class TramPhysics {
       }
 
       state.pantographContact =
-        !state.freeRoam && state.pantographPos >= 0.95 && state.pantographBounceM > -0.052;
+        !state.freeRoam && !state.pantographDewired && state.pantographPos >= 0.95 && state.pantographBounceM > -0.052;
 
       // Latch sounds (first wire touch or roof stow)
       if (!prevContact && state.pantographContact) {
@@ -745,7 +777,15 @@ export class TramPhysics {
       effectiveNotch = 0;
       if (!state.pantographTarget && this.pantoWarnTimer <= 0) {
         this.pantoWarnTimer = 2.6;
-        this.setAlert(state, 'Токоприёмник опущен — нет тяги! Нажмите P (З)', 'warn', 2.4, true);
+        this.setAlert(
+          state,
+          state.pantographDewired
+            ? 'Штанга сошла с провода! Снизьте скорость и нажмите P (З)'
+            : 'Токоприёмник опущен — нет тяги! Нажмите P (З)',
+          'warn',
+          2.4,
+          true
+        );
       }
     }
 

@@ -135,13 +135,13 @@ export function mergeStaticGroup(
       continue;
     }
 
-    // Check whether any geometry uses UVs (if so, synthesize zeros for any missing UVs)
+    // Check whether any geometry uses UVs or indices so we preserve indexing (~3x less VBO VRAM!)
     let anyUv = false;
+    let anyIndexed = false;
     for (const m of b.meshes) {
-      if (m.geometry.getAttribute('uv')) {
-        anyUv = true;
-        break;
-      }
+      if (m.geometry.getAttribute('uv')) anyUv = true;
+      if (m.geometry.index) anyIndexed = true;
+      if (anyUv && anyIndexed) break;
     }
 
     const prepared: THREE.BufferGeometry[] = [];
@@ -150,7 +150,13 @@ export function mergeStaticGroup(
       const posAttr = src.getAttribute('position');
       if (!posAttr || posAttr.count === 0) continue;
 
-      const g = src.index ? src.toNonIndexed() : src.clone();
+      const g = src.clone();
+      if (anyIndexed && !g.index) {
+        const vCount = posAttr.count;
+        const arr = vCount > 65535 ? new Uint32Array(vCount) : new Uint16Array(vCount);
+        for (let i = 0; i < vCount; i++) arr[i] = i;
+        g.setIndex(new THREE.BufferAttribute(arr, 1));
+      }
       relMat.multiplyMatrices(invRoot, m.matrixWorld);
       g.applyMatrix4(relMat);
 

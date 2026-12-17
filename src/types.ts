@@ -374,4 +374,8 @@ export interface PlayerSimState {
   pantographBounceM: number;
   /** True when the collector is physically in contact with the energized catenary wire */
   pantographContact: boolean;
+  /** True when a trolley pole (tk01 / tk01_sme / ts02) has slipped off the overhead wire (dewirement) */
+  pantographDewired?: boolean;
+  /** Lateral side toward which a dewired trolley pole sprang (-1 left, +1 right) */
+  pantographDewireSide?: -1 | 0 | 1;
 }

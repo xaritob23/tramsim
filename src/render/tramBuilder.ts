@@ -49,6 +49,24 @@ export interface DoorLeafRig {
   stepLightMat?: THREE.MeshStandardMaterial;
 }
 
+export interface TrolleyPoleDynState {
+  yaw: number;
+  yawVel: number;
+  elev: number;
+  elevVel: number;
+  flex: number;
+  flexVel: number;
+  ropeSway: number;
+  ropeSwayVel: number;
+  initialized: boolean;
+  dewired: boolean;
+  lastHingeX: number;
+  lastHingeY: number;
+  lastHingeZ: number;
+  lastYaw: number;
+  lastWireErrM: number;
+}
+
 export interface CollectorRig {
   type: 'trolley_pole' | 'pantograph' | 'bow';
   /** 'single_arm' half-pantograph (СТК-002) or classic 'diamond' (СВ-04) */
@@ -59,6 +77,20 @@ export interface CollectorRig {
   tip: THREE.Object3D;
   /** Trolley pole / bow arm rotating group */
   arm?: THREE.Group;
+  /** Rotating turret base for trolley poles (swivels in yaw to track overhead wire) */
+  poleTurret?: THREE.Group;
+  /** Upper elastic flex half of a trolley pole */
+  poleUpperArm?: THREE.Group;
+  /** Swiveling harp / contact wheel shoe at tip of trolley pole */
+  poleShoe?: THREE.Group;
+  /** Dynamic retriever rope connecting pole head to rear drum */
+  poleRope?: THREE.Line;
+  /** Anchor of the retriever rope reel in pivot-local coordinates */
+  poleReelLocal?: THREE.Vector3;
+  /** Fraction of armLen where lower pole meets upper flexing segment */
+  poleSplitFrac?: number;
+  /** Live per-pole 3D spring-damper tracking state */
+  poleState?: TrolleyPoleDynState;
   /** Pantograph lower & upper halves */
   pantoLowerA?: THREE.Group;
   pantoLowerB?: THREE.Group;
@@ -91,6 +123,10 @@ export interface ServicePoseOptions {
   pantoBounceM?: number;
   /** True when collector is touching energized overhead contact wire */
   pantoContact?: boolean;
+  /** True when a trolley pole has slipped off the overhead wire */
+  pantoDewired?: boolean;
+  /** Lateral side toward which a dewired trolley pole sprang (-1 left, +1 right) */
+  pantoDewireSide?: -1 | 0 | 1;
 }
 
 interface ServiceTramRig {
@@ -182,6 +218,28 @@ const _mid = new THREE.Vector3();
 const _qA = new THREE.Quaternion();
 const _qB = new THREE.Quaternion();
 const _tipPos = new THREE.Vector3();
+const _hingeWorld = new THREE.Vector3();
+const _wireWorld = new THREE.Vector3();
+const _toWireLocal = new THREE.Vector3();
+const _wireFwd = new THREE.Vector3();
+const _wireRight = new THREE.Vector3();
+const _wireNegFwd = new THREE.Vector3();
+const _qInvCar = new THREE.Quaternion();
+const _qWire = new THREE.Quaternion();
+const _qTurret = new THREE.Quaternion();
+const _qArm = new THREE.Quaternion();
+const _qParent = new THREE.Quaternion();
+const _mWire = new THREE.Matrix4();
+const _ropeA = new THREE.Vector3();
+const _yAxis = new THREE.Vector3(0, 1, 0);
+const _xAxis = new THREE.Vector3(1, 0, 0);
+const _tmpPoleSample: TrackSample = {
+  s: 0, u: 0,
+  basePos: new THREE.Vector3(), pos: new THREE.Vector3(),
+  forward: new THREE.Vector3(0, 0, -1), right: new THREE.Vector3(1, 0, 0), up: new THREE.Vector3(0, 1, 0),
+  roll: 0, pitch: 0, dx: 0, dy: 0, roughness: 0, curvature: 0,
+  surface: 'asphalt', zone: 'esplanade', speedLimit: 30, wireY: 5.55, jointIndex: 0,
+};
 
 function buildBasisQuat(
   forward: THREE.Vector3,
@@ -294,54 +352,201 @@ function buildBogie(tex: TextureLibrary, offsetBehindHead: number): BogieRig {
   return { group, wheels, offsetBehindHead };
 }
 
-function buildTrolleyPole(roofY: number, zPos: number, stowed = false): CollectorRig {
+function buildTrolleyPole(
+  roofY: number,
+  zPos: number,
+  stowed = false,
+  reelLocal: [number, number, number] = [0, -1.95, 5.95]
+): CollectorRig {
   const pivot = new THREE.Group();
   pivot.position.set(0, roofY, zPos);
 
-  const darkMat = new THREE.MeshStandardMaterial({ color: '#332d27', roughness: 0.75, metalness: 0.65 });
-  const brassMat = new THREE.MeshStandardMaterial({ color: '#a88442', roughness: 0.4, metalness: 0.8 });
+  const darkMat = new THREE.MeshStandardMaterial({ color: '#2f2924', roughness: 0.72, metalness: 0.68 });
+  const poleMat = new THREE.MeshStandardMaterial({ color: '#453e37', roughness: 0.55, metalness: 0.76 });
+  const springMat = new THREE.MeshStandardMaterial({ color: '#1f1c19', roughness: 0.62, metalness: 0.82 });
+  const brassMat = new THREE.MeshStandardMaterial({ color: '#c49b4b', roughness: 0.34, metalness: 0.84 });
+  const carbonMat = new THREE.MeshStandardMaterial({ color: '#24272b', roughness: 0.48, metalness: 0.45 });
+  const insMat = new THREE.MeshStandardMaterial({ color: '#783422', roughness: 0.58 });
 
-  // Turret base + spring cylinders
-  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.34, 0.16, 10), darkMat);
-  base.position.y = 0.08;
-  pivot.add(base);
-  for (const sx of [-0.22, 0.22]) {
-    const sp = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.52, 8), darkMat);
-    sp.rotation.x = Math.PI * 0.5;
-    sp.position.set(sx, 0.18, 0.08);
-    pivot.add(sp);
+  // Fixed insulated mounting plank & bolted flange ring on roof (never rotates in yaw)
+  const plank = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.045, 0.86), darkMat);
+  plank.position.y = 0.022;
+  const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.36, 0.07, 12), darkMat);
+  ring.position.y = 0.075;
+  pivot.add(plank, ring);
+  for (const [ix, iz] of [[-0.32, -0.34], [0.32, -0.34], [-0.32, 0.34], [0.32, 0.34]]) {
+    const ins = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.044, 0.06, 6), insMat);
+    ins.position.set(ix, 0.03, iz);
+    pivot.add(ins);
   }
 
-  const armLen = stowed ? 3.8 : 4.25;
+  // Swiveling turret (rotates around +Y so pole physically follows overhead wire in curves!)
+  const poleTurret = new THREE.Group();
+  poleTurret.position.y = 0.11;
+  pivot.add(poleTurret);
+
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.28, 0.12, 12), darkMat);
+  hub.position.y = 0.06;
+  poleTurret.add(hub);
+
+  // Twin dual-coil horizontal tension springs + yoke bar on turret
+  for (const sx of [-0.21, -0.14, 0.14, 0.21]) {
+    const sp = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.54, 8), springMat);
+    sp.rotation.x = Math.PI * 0.5;
+    sp.position.set(sx, 0.095, 0.08);
+    poleTurret.add(sp);
+  }
+  const yokeBar = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.045, 0.055), darkMat);
+  yokeBar.position.set(0, 0.095, -0.18);
+  const rearYoke = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.045, 0.05), darkMat);
+  rearYoke.position.set(0, 0.095, 0.34);
+  poleTurret.add(yokeBar, rearYoke);
+
+  // Clevis ears & horizontal elevation hinge pin at y = 0.13 above turret (0.24 above pivot)
+  for (const sx of [-0.075, 0.075]) {
+    const ear = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.14, 0.12), darkMat);
+    ear.position.set(sx, 0.11, -0.02);
+    poleTurret.add(ear);
+  }
+  const hingePin = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.22, 8), brassMat);
+  hingePin.rotation.z = Math.PI * 0.5;
+  hingePin.position.set(0, 0.13, -0.02);
+  poleTurret.add(hingePin);
+
+  // Two-segment tapered elastic steel pole (extends along +Z trailing; -rotation.x tilts UP to +Y!)
+  const armLen = stowed ? 3.8 : 4.35;
+  const splitFrac = 0.54;
+  const len1 = armLen * splitFrac;
+  const len2 = armLen - len1;
+
   const arm = new THREE.Group();
-  arm.position.set(0, 0.2, 0);
-  pivot.add(arm);
+  arm.position.set(0, 0.13, -0.02);
+  poleTurret.add(arm);
 
-  // Pole extends along +Z (trailing backward) when rotation.x = 0; positive rotation.x tilts tip UP (+Y)?
-  // Check right-hand rule around +X: rotating (0,0,1) by +theta gives (0, -sin, cos). So -theta lifts +Z UP to +Y!
-  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.032, armLen, 8), darkMat);
-  pole.rotation.x = Math.PI * 0.5;
-  pole.position.set(0, 0, armLen * 0.5);
-  arm.add(pole);
+  const socket = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.052, 0.34, 8), darkMat);
+  socket.rotation.x = Math.PI * 0.5;
+  socket.position.set(0, 0, 0.14);
+  const lowerPole = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.036, len1, 8), poleMat);
+  lowerPole.rotation.x = Math.PI * 0.5;
+  lowerPole.position.set(0, 0, len1 * 0.5);
+  arm.add(socket, lowerPole);
 
-  // Brass harp & contact wheel at tip
-  const harp = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.08, 0.16), brassMat);
-  harp.position.set(0, 0.02, armLen);
-  arm.add(harp);
-  const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.04, 10), brassMat);
+  // Upper half flexes softly under upward spring contact pressure against the wire
+  const poleUpperArm = new THREE.Group();
+  poleUpperArm.position.set(0, 0, len1);
+  arm.add(poleUpperArm);
+
+  const upperPole = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.025, len2, 8), poleMat);
+  upperPole.rotation.x = Math.PI * 0.5;
+  upperPole.position.set(0, 0, len2 * 0.5);
+  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.11, 8), insMat);
+  collar.rotation.x = Math.PI * 0.5;
+  collar.position.set(0, 0, len2 - 0.1);
+  poleUpperArm.add(upperPole, collar);
+
+  // Swiveling brass harp & grooved contact wheel / slider shoe (stays horizontal & tangent to wire!)
+  const poleShoe = new THREE.Group();
+  poleShoe.position.set(0, 0, len2);
+  poleUpperArm.add(poleShoe);
+
+  const swivelStem = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.024, 0.07, 8), darkMat);
+  swivelStem.position.set(0, 0.005, 0);
+  const harpBase = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.035, 0.18), brassMat);
+  harpBase.position.set(0, 0.03, 0);
+  poleShoe.add(swivelStem, harpBase);
+  for (const sx of [-0.045, 0.045]) {
+    const cheek = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.085, 0.22), brassMat);
+    cheek.position.set(sx, 0.06, 0);
+    poleShoe.add(cheek);
+  }
+  const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.062, 0.036, 12), brassMat);
   wheel.rotation.z = Math.PI * 0.5;
-  wheel.position.set(0, 0.04, armLen);
-  arm.add(wheel);
+  wheel.position.set(0, 0.055, 0);
+  const slider = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.022, 0.2), carbonMat);
+  slider.position.set(0, 0.075, 0);
+  const ropeEye = new THREE.Mesh(new THREE.TorusGeometry(0.026, 0.007, 6, 10), brassMat);
+  ropeEye.position.set(0, -0.045, 0.05);
+  poleShoe.add(wheel, slider, ropeEye);
 
   const tip = new THREE.Object3D();
-  tip.position.set(0, 0.08, armLen);
-  arm.add(tip);
+  tip.position.set(0, 0.082, 0);
+  poleShoe.add(tip);
 
-  if (stowed) {
-    arm.rotation.x = -0.04;
+  // U-shaped roof stowage hook & spring-loaded retriever drum at reelLocal
+  const [rx, ry, rz] = reelLocal;
+  const hookZ = Math.min(armLen * 0.82, Math.max(2.2, rz - 0.55));
+  const hookBase = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.03, 0.08), darkMat);
+  hookBase.position.set(0, 0.02, hookZ);
+  pivot.add(hookBase);
+  for (const sx of [-0.075, 0.075]) {
+    const prong = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.28, 0.04), darkMat);
+    prong.position.set(sx, 0.16, hookZ);
+    pivot.add(prong);
+  }
+  const reelDrum = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.09, 12), darkMat);
+  reelDrum.rotation.x = Math.PI * 0.5;
+  reelDrum.position.set(rx, ry, rz);
+  pivot.add(reelDrum);
+
+  // Dynamic 10-segment retriever rope updated in-place every frame (0 per-frame allocations!)
+  const ropeSegs = 9;
+  const ropeArr = new Float32Array((ropeSegs + 1) * 3);
+  const ropeGeo = new THREE.BufferGeometry();
+  ropeGeo.setAttribute('position', new THREE.BufferAttribute(ropeArr, 3));
+  const ropeMat = new THREE.LineBasicMaterial({ color: '#c4b89d', transparent: true, opacity: 0.78 });
+  const poleRope = new THREE.Line(ropeGeo, ropeMat);
+  poleRope.frustumCulled = false;
+  poleRope.userData.noMerge = true;
+  pivot.add(poleRope);
+
+  const initElev = stowed ? 0.028 : 0.42;
+  arm.rotation.x = -initElev;
+  poleShoe.rotation.x = initElev;
+  // Populate initial rope curve
+  const ax0 = 0;
+  const ay0 = 0.24 + Math.sin(initElev) * armLen - 0.05;
+  const az0 = -0.02 + Math.cos(initElev) * armLen;
+  const initSag = stowed ? 0.22 : 0.36;
+  for (let k = 0; k <= ropeSegs; k++) {
+    const t = k / ropeSegs;
+    const sCurve = 4 * t * (1 - t);
+    ropeArr[k * 3] = ax0 + (rx - ax0) * t;
+    ropeArr[k * 3 + 1] = ay0 + (ry - ay0) * t - sCurve * initSag;
+    ropeArr[k * 3 + 2] = az0 + (rz - az0) * t;
   }
 
-  return { type: 'trolley_pole', pivot, tip, arm: stowed ? undefined : arm, armLen };
+  const poleState: TrolleyPoleDynState = {
+    yaw: 0,
+    yawVel: 0,
+    elev: initElev,
+    elevVel: 0,
+    flex: stowed ? 0 : 0.026,
+    flexVel: 0,
+    ropeSway: 0,
+    ropeSwayVel: 0,
+    initialized: false,
+    dewired: false,
+    lastHingeX: 0,
+    lastHingeY: 0,
+    lastHingeZ: 0,
+    lastYaw: 0,
+    lastWireErrM: 0,
+  };
+
+  return {
+    type: 'trolley_pole',
+    pivot,
+    tip,
+    arm: stowed ? undefined : arm,
+    poleTurret: stowed ? undefined : poleTurret,
+    poleUpperArm: stowed ? undefined : poleUpperArm,
+    poleShoe: stowed ? undefined : poleShoe,
+    poleRope,
+    poleReelLocal: new THREE.Vector3(rx, ry, rz),
+    poleSplitFrac: splitFrac,
+    poleState: stowed ? undefined : poleState,
+    armLen,
+  };
 }
 
 function buildBowCollector(roofY: number, zPos: number): CollectorRig {
@@ -542,37 +747,66 @@ function buildCarBody(
     roughness: 0.82,
     metalness: 0.6,
   });
-  const glassMat = new THREE.MeshPhysicalMaterial({
-    color: '#1e363e',
-    roughness: 0.08,
-    metalness: 0.14,
-    reflectivity: 0.78,
-    transparent: true,
-    opacity: opts.isPlayer ? 0.38 : 0.62,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
-  const windshieldMat = new THREE.MeshPhysicalMaterial({
-    color: '#2b454c',
-    roughness: 0.07,
-    metalness: 0.12,
-    reflectivity: 0.72,
-    transparent: true,
-    opacity: opts.isPlayer ? 0.24 : 0.54,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
-  const clerestoryGlassMat = new THREE.MeshPhysicalMaterial({
-    color: '#244048',
-    emissive: '#ffcf7d',
-    emissiveIntensity: 0.16,
-    roughness: 0.1,
-    metalness: 0.15,
-    transparent: true,
-    opacity: 0.72,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
+  const glassMat = opts.isPlayer
+    ? new THREE.MeshPhysicalMaterial({
+        color: '#1e363e',
+        roughness: 0.08,
+        metalness: 0.14,
+        reflectivity: 0.78,
+        transparent: true,
+        opacity: 0.38,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+    : new THREE.MeshStandardMaterial({
+        color: '#1e363e',
+        roughness: 0.18,
+        metalness: 0.28,
+        transparent: true,
+        opacity: 0.66,
+        depthWrite: false,
+      });
+  const windshieldMat = opts.isPlayer
+    ? new THREE.MeshPhysicalMaterial({
+        color: '#2b454c',
+        roughness: 0.07,
+        metalness: 0.12,
+        reflectivity: 0.72,
+        transparent: true,
+        opacity: 0.24,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+    : new THREE.MeshStandardMaterial({
+        color: '#2b454c',
+        roughness: 0.16,
+        metalness: 0.25,
+        transparent: true,
+        opacity: 0.58,
+        depthWrite: false,
+      });
+  const clerestoryGlassMat = opts.isPlayer
+    ? new THREE.MeshPhysicalMaterial({
+        color: '#244048',
+        emissive: '#ffcf7d',
+        emissiveIntensity: 0.16,
+        roughness: 0.1,
+        metalness: 0.15,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+    : new THREE.MeshStandardMaterial({
+        color: '#244048',
+        emissive: '#ffcf7d',
+        emissiveIntensity: 0.14,
+        roughness: 0.22,
+        metalness: 0.18,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+      });
   const woodMat = new THREE.MeshStandardMaterial({
     color: '#6b4728',
     map: tex.sleeperWood,
@@ -2366,7 +2600,7 @@ export function buildTram(
       -3.3,
       3.3
     );
-    car.collector = buildTrolleyPole(3.57, -0.5, false);
+    car.collector = buildTrolleyPole(3.57, -0.5, false, [0, -2.02, 6.06]);
     car.group.add(car.collector.pivot);
     cars.push(car);
     root.add(car.group);
@@ -2399,7 +2633,7 @@ export function buildTram(
       -2.3,
       5.1
     );
-    front.collector = buildTrolleyPole(3.38, -0.35, false);
+    front.collector = buildTrolleyPole(3.38, -0.35, false, [0, 0.08, 4.35]);
     front.group.add(front.collector.pivot);
     cars.push(front);
     root.add(front.group);
@@ -2487,7 +2721,7 @@ export function buildTram(
       -3.3,
       3.3
     );
-    lead.collector = buildTrolleyPole(3.57, -0.5, false);
+    lead.collector = buildTrolleyPole(3.57, -0.5, false, [0, -2.02, 6.06]);
     lead.group.add(lead.collector.pivot);
     cars.push(lead);
     root.add(lead.group);
@@ -2522,7 +2756,7 @@ export function buildTram(
       3.3
     );
     // Stowed second trolley pole hooked flat on roof
-    const stowed = buildTrolleyPole(3.57, -0.5, true);
+    const stowed = buildTrolleyPole(3.57, -0.5, true, [0, -2.02, 6.06]);
     trail.group.add(stowed.pivot);
     cars.push(trail);
     root.add(trail.group);
@@ -3103,8 +3337,10 @@ export function updateTramPose(
       const rawDy = THREE.MathUtils.lerp(stowedDy, wireDy, THREE.MathUtils.clamp(pantoPos, 0, 1.05)) + pantoBounceM + aiFlutter;
       const dy = THREE.MathUtils.clamp(rawDy, stowedDy - 0.02, wireDy + 0.06);
 
-      // Subtle lateral counter-roll so raised collector shoe stays centered on the overhead wire
-      col.pivot.rotation.z = -avgRoll * 0.55 * THREE.MathUtils.clamp(pantoPos, 0, 1);
+      // Subtle lateral counter-roll for pantographs/bows; trolley poles swivel on a fixed roof turret
+      if (col.type !== 'trolley_pole') {
+        col.pivot.rotation.z = -avgRoll * 0.55 * THREE.MathUtils.clamp(pantoPos, 0, 1);
+      }
 
       if (isSingleArm && col.pantoLowerA && col.pantoUpperA && col.pantoHead) {
         // Exact 2-link planar IK for СТК-002 knee-forward (-Z) single-arm half-pantograph
@@ -3156,6 +3392,202 @@ export function updateTramPose(
         col.pantoUpperB.scale.set(1, scaleY, 1);
         col.pantoHead.position.set(0, 0.2 + halfH * 2, 0);
         col.pantoHead.rotation.x = THREE.MathUtils.clamp(-pitchBounce * 0.55 + pantoBounceM * 0.7, -0.2, 0.2);
+      } else if (
+        col.type === 'trolley_pole' &&
+        col.poleTurret &&
+        col.arm &&
+        col.poleUpperArm &&
+        col.poleShoe &&
+        col.poleState
+      ) {
+        // Real 3D overhead-wire tracking + 2-axis spring-damper dynamics + elastic flex + retriever rope!
+        const ps = col.poleState;
+        const cdt = THREE.MathUtils.clamp(dt, 0.001, 0.05);
+        const dewired = Boolean(service?.pantoDewired);
+        const dewireSide = service?.pantoDewireSide || 1;
+        const isFree = track === _freeTrackProxy;
+        const armLen = col.armLen;
+        const splitFrac = col.poleSplitFrac ?? 0.54;
+        const tipOffY = 0.082;
+
+        // World position of the pole elevation hinge pin (accounts for full carbody roll & pitch!)
+        _hingeWorld
+          .set(col.pivot.position.x, col.pivot.position.y + 0.24, col.pivot.position.z - 0.02)
+          .applyQuaternion(car.group.quaternion)
+          .add(car.group.position);
+
+        let targetYaw = 0;
+        let targetElev = 0.028;
+        let targetFlex = 0;
+        let wireTrackValid = false;
+
+        if (!isFree && !dewired && pantoPos > 0.04) {
+          // Exact arc-length coordinate s of pivot along track, then 3-step fixed-point solve for W(wireS) at distance armLen
+          const fbOffset = rig.bogies[car.frontBogieIdx].offsetBehindHead;
+          const pivotS = headS - fbOffset - (col.pivot.position.z - car.frontBogieLocalZ);
+          const estDy = THREE.MathUtils.clamp(wireY - _hingeWorld.y - tipOffY, 0.1, armLen * 0.9);
+          let wireS = pivotS - Math.sqrt(Math.max(0.35, armLen * armLen - estDy * estDy));
+          for (let iter = 0; iter < 3; iter++) {
+            track.sample(wireS, _tmpPoleSample);
+            _wireWorld.set(_tmpPoleSample.basePos.x, _tmpPoleSample.wireY - tipOffY, _tmpPoleSample.basePos.z);
+            const dist = _hingeWorld.distanceTo(_wireWorld);
+            wireS += (dist - armLen) * 0.92;
+          }
+          track.sample(wireS, _tmpPoleSample);
+          _wireWorld.set(_tmpPoleSample.basePos.x, _tmpPoleSample.wireY - tipOffY, _tmpPoleSample.basePos.z);
+          // Apply dynamic vertical contact bounce onto tracked wire height
+          const dynBounce = pantoBounceM + aiFlutter;
+          _wireWorld.y += dynBounce * THREE.MathUtils.clamp(pantoPos, 0, 1);
+
+          // Express hinge -> wire vector in carbody-local frame
+          _qInvCar.copy(car.group.quaternion).invert();
+          _toWireLocal.subVectors(_wireWorld, _hingeWorld).applyQuaternion(_qInvCar);
+          const safeZ = Math.max(0.35, _toWireLocal.z);
+          const wireYaw = THREE.MathUtils.clamp(Math.atan2(_toWireLocal.x, safeZ), -0.78, 0.78);
+          const horiz = Math.hypot(_toWireLocal.x, safeZ);
+          const wireElev = THREE.MathUtils.clamp(Math.atan2(_toWireLocal.y, horiz), 0.035, 1.05);
+
+          const pClamped = THREE.MathUtils.clamp(pantoPos, 0, 1.04);
+          const onWire = pClamped >= 0.94;
+          targetYaw = onWire ? wireYaw : wireYaw * pClamped * pClamped;
+          targetElev = onWire ? wireElev : THREE.MathUtils.lerp(0.028, wireElev, pClamped);
+          targetFlex = onWire
+            ? THREE.MathUtils.clamp(0.028 + (wireElev - 0.36) * 0.04 - dynBounce * 0.48, 0.008, 0.068)
+            : 0.008 * pClamped;
+          wireTrackValid = onWire;
+        } else if (dewired) {
+          // Dewired: spring throws pole up & sideways toward outside of curve, then retriever catches it
+          if (!ps.dewired) {
+            ps.yawVel += dewireSide * 2.4;
+            ps.elevVel += 1.65;
+            ps.ropeSwayVel += dewireSide * 0.95;
+          }
+          targetYaw = dewireSide * 0.4;
+          targetElev = THREE.MathUtils.clamp(0.16 + pantoPos * 0.46, 0.24, 0.92);
+          targetFlex = -0.012;
+        }
+        ps.dewired = dewired;
+
+        // Snap cleanly on first frame or after teleport / route switch (no violent whip!)
+        const jumpD2 =
+          (_hingeWorld.x - ps.lastHingeX) ** 2 +
+          (_hingeWorld.y - ps.lastHingeY) ** 2 +
+          (_hingeWorld.z - ps.lastHingeZ) ** 2;
+        if (!ps.initialized || jumpD2 > 25) {
+          ps.yaw = targetYaw;
+          ps.elev = targetElev;
+          ps.flex = targetFlex;
+          ps.yawVel = 0;
+          ps.elevVel = 0;
+          ps.flexVel = 0;
+          ps.ropeSway = 0;
+          ps.ropeSwayVel = 0;
+          ps.initialized = true;
+        } else {
+          // 2-substep spring-damper integration (groove capture on wire damps relative velocity to wire, no roll lag!)
+          const kYaw = wireTrackValid ? 520 : dewired ? 14 : 24;
+          const cYaw = wireTrackValid ? 40 : dewired ? 2.6 : 6.4;
+          const kElev = wireTrackValid ? 420 : dewired ? 28 : 34;
+          const cElev = wireTrackValid ? 34 : dewired ? 5.2 : 8.2;
+          const kFlex = 140;
+          const cFlex = 13;
+          const tYawVel = wireTrackValid ? THREE.MathUtils.clamp((targetYaw - ps.lastYaw) / cdt, -6, 6) : 0;
+          const tElevVel = wireTrackValid ? THREE.MathUtils.clamp((targetElev - ps.elev) / cdt, -4, 4) * 0.5 : 0;
+          const sub = 2;
+          const h = cdt / sub;
+          for (let k = 0; k < sub; k++) {
+            ps.yawVel += ((targetYaw - ps.yaw) * kYaw - (ps.yawVel - tYawVel) * cYaw) * h;
+            ps.yaw += ps.yawVel * h;
+            ps.elevVel += ((targetElev - ps.elev) * kElev - (ps.elevVel - tElevVel) * cElev) * h;
+            ps.elev += ps.elevVel * h;
+            ps.flexVel += ((targetFlex - ps.flex) * kFlex - ps.flexVel * cFlex) * h;
+            ps.flex += ps.flexVel * h;
+          }
+          // When captured in the wire groove, keep shoe mechanically seated within realistic flange play (±2.5 cm)
+          if (wireTrackValid) {
+            const maxPlay = 0.0055;
+            if (ps.yaw > targetYaw + maxPlay) { ps.yaw = targetYaw + maxPlay; ps.yawVel = tYawVel; }
+            else if (ps.yaw < targetYaw - maxPlay) { ps.yaw = targetYaw - maxPlay; ps.yawVel = tYawVel; }
+            if (ps.elev > targetElev + 0.004) { ps.elev = targetElev + 0.004; ps.elevVel = Math.min(ps.elevVel, tElevVel); }
+            else if (ps.elev < targetElev - 0.008) { ps.elev = targetElev - 0.008; ps.elevVel = Math.max(ps.elevVel, tElevVel); }
+          }
+          ps.yaw = THREE.MathUtils.clamp(ps.yaw, -0.88, 0.88);
+          ps.elev = THREE.MathUtils.clamp(ps.elev, 0.02, 1.15);
+          ps.flex = THREE.MathUtils.clamp(ps.flex, -0.05, 0.09);
+        }
+        ps.lastHingeX = _hingeWorld.x;
+        ps.lastHingeY = _hingeWorld.y;
+        ps.lastHingeZ = _hingeWorld.z;
+
+        // Apply turret yaw + 2-segment compensated elastic bow (tip stays right on the wire!)
+        col.poleTurret.rotation.y = ps.yaw;
+        const lowerRotX = -(ps.elev + ps.flex * (1 - splitFrac));
+        const upperRotX = ps.flex;
+        col.arm.rotation.x = lowerRotX;
+        col.poleUpperArm.rotation.x = upperRotX;
+
+        // Orient swiveling contact wheel/shoe horizontal & strictly tangent to the overhead wire!
+        const netElev = -(lowerRotX + upperRotX);
+        _qTurret.setFromAxisAngle(_yAxis, ps.yaw);
+        _qArm.setFromAxisAngle(_xAxis, -netElev);
+        _qParent.copy(car.group.quaternion).multiply(_qTurret).multiply(_qArm);
+        if (wireTrackValid) {
+          _wireFwd.set(_tmpPoleSample.forward.x, 0, _tmpPoleSample.forward.z);
+          if (_wireFwd.lengthSq() < 1e-6) _wireFwd.set(0, 0, -1);
+          else _wireFwd.normalize();
+          _wireRight.crossVectors(_wireFwd, WORLD_UP).normalize();
+          _wireNegFwd.copy(_wireFwd).negate();
+          _mWire.makeBasis(_wireRight, WORLD_UP, _wireNegFwd);
+          _qWire.setFromRotationMatrix(_mWire);
+          col.poleShoe.quaternion.copy(_qParent).invert().multiply(_qWire);
+        } else {
+          // Off wire: keep shoe level horizontally & aligned with turret direction
+          col.poleShoe.rotation.set(netElev, 0, 0);
+        }
+
+        // Compute pivot-local shoe rope-eye point & update sagging catenary retriever rope in-place
+        const len1 = armLen * splitFrac;
+        const len2 = armLen - len1;
+        const e1 = -lowerRotX;
+        const e2 = netElev;
+        const reachZ = Math.cos(e1) * len1 + Math.cos(e2) * len2;
+        const reachY = Math.sin(e1) * len1 + Math.sin(e2) * len2;
+        const sinY = Math.sin(ps.yaw);
+        const cosY = Math.cos(ps.yaw);
+        _ropeA.set(sinY * reachZ, 0.24 + reachY - 0.055, -0.02 + cosY * reachZ);
+
+        // Record actual 3D tracking error for diagnostics
+        if (wireTrackValid) {
+          _pA.set(sinY * reachZ, reachY, cosY * reachZ).applyQuaternion(car.group.quaternion).add(_hingeWorld);
+          ps.lastWireErrM = _pA.distanceTo(_wireWorld);
+        } else {
+          ps.lastWireErrM = 0;
+        }
+        ps.lastYaw = targetYaw;
+
+        if (col.poleRope && col.poleReelLocal) {
+          const absSpd = Math.abs(speedMs);
+          const wind = Math.sin(rig.beaconPhase * (0.9 + absSpd * 0.06)) * (0.015 + absSpd * 0.008);
+          const yawKick = -ps.yawVel * 0.42;
+          ps.ropeSwayVel += ((wind - ps.ropeSway) * 26 - ps.ropeSwayVel * 4.2 + yawKick * 8) * cdt;
+          ps.ropeSway = THREE.MathUtils.clamp(ps.ropeSway + ps.ropeSwayVel * cdt, -0.45, 0.45);
+
+          const attr = col.poleRope.geometry.getAttribute('position') as THREE.BufferAttribute;
+          const arr = attr.array as Float32Array;
+          const segs = attr.count - 1;
+          const rx = col.poleReelLocal.x;
+          const ry = col.poleReelLocal.y;
+          const rz = col.poleReelLocal.z;
+          const sagAmt = dewired ? 0.14 : Math.max(0.14, 0.34 - Math.abs(ps.yaw) * 0.28 - (1 - THREE.MathUtils.clamp(pantoPos, 0, 1)) * 0.1);
+          for (let k = 0; k <= segs; k++) {
+            const t = k / segs;
+            const arc = 4 * t * (1 - t);
+            arr[k * 3] = _ropeA.x + (rx - _ropeA.x) * t + arc * ps.ropeSway;
+            arr[k * 3 + 1] = _ropeA.y + (ry - _ropeA.y) * t - arc * sagAmt;
+            arr[k * 3 + 2] = _ropeA.z + (rz - _ropeA.z) * t;
+          }
+          attr.needsUpdate = true;
+        }
       } else if (col.arm) {
         const sinElev = THREE.MathUtils.clamp((dy - 0.16) / col.armLen, 0.025, 0.88);
         // Negative X rotation lifts +Z trailing pole upward!

@@ -375,7 +375,7 @@ export function populateStandardSalon(group: THREE.Group, opts: StandardSalonOpt
   const ironMat = new THREE.MeshStandardMaterial({ color: '#2b2824', roughness: 0.72, metalness: 0.65 });
   const woodMat = new THREE.MeshStandardMaterial({ color: '#7a4f2b', roughness: 0.62 });
   const woodDarkMat = new THREE.MeshStandardMaterial({ color: '#5c391d', roughness: 0.72 });
-  const glassPartMat = new THREE.MeshPhysicalMaterial({
+  const glassPartMat = new THREE.MeshStandardMaterial({
     color: '#9db8be',
     transparent: true,
     opacity: 0.24,
@@ -585,7 +585,7 @@ export function populateStkSalon(
 
   const railMat = new THREE.MeshStandardMaterial({ color: '#d4822a', roughness: 0.34, metalness: 0.42 });
   const aluMat = new THREE.MeshStandardMaterial({ color: '#b4bcc2', roughness: 0.36, metalness: 0.68 });
-  const glassPartMat = new THREE.MeshPhysicalMaterial({
+  const glassPartMat = new THREE.MeshStandardMaterial({
     color: '#9ec2cc',
     transparent: true,
     opacity: 0.2,

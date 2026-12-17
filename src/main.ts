@@ -174,6 +174,13 @@ class KarnapurTramSim {
   private _vA = new THREE.Vector3();
   private _vB = new THREE.Vector3();
   private _vC = new THREE.Vector3();
+  private _vD = new THREE.Vector3();
+  private _vE = new THREE.Vector3();
+  private _worldUp = new THREE.Vector3(0, 1, 0);
+  private contextLost = false;
+  private loopErrCount = 0;
+  private liveryRebuildTimer: number | null = null;
+  private cityInitPromise: Promise<void> | null = null;
   private _qA = new THREE.Quaternion();
   private _qB = new THREE.Quaternion();
   private _euler = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -295,8 +302,15 @@ class KarnapurTramSim {
           delete this.activeLiveryMap[this.selectedTram];
         }
         saveActiveLiveryMap(this.activeLiveryMap);
-        this.rebuildPreviewTram();
-        if (this.world && this.mainTrack) this.rebuildPlayerTram();
+        // Debounce full mesh/texture rebuilds while dragging color pickers to avoid GPU VRAM spikes
+        if (this.liveryRebuildTimer !== null) window.clearTimeout(this.liveryRebuildTimer);
+        this.liveryRebuildTimer = window.setTimeout(() => {
+          this.liveryRebuildTimer = null;
+          if (!this.contextLost) {
+            this.rebuildPreviewTram();
+            if (this.world && this.mainTrack) this.rebuildPlayerTram();
+          }
+        }, 120);
       },
       onToggleStkDirty: () => {
         if (this.selectedTram !== 'stk002' && this.selectedTram !== 'stk002_dirty') return;
@@ -345,6 +359,38 @@ class KarnapurTramSim {
     });
 
     window.addEventListener('resize', this.handleResize);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        this.lastTime = performance.now();
+      }
+    });
+    this.canvas.addEventListener(
+      'webglcontextlost',
+      (e) => {
+        e.preventDefault();
+        this.contextLost = true;
+        console.warn('[tramsim] WebGL context lost — waiting for restoration');
+        if (this.state) {
+          this.state.alert = {
+            text: 'Восстановление графики WebGL…',
+            kind: 'warn',
+            ttl: 6.0,
+          };
+          this.hudAccum = 1;
+        }
+      },
+      false
+    );
+    this.canvas.addEventListener(
+      'webglcontextrestored',
+      () => {
+        this.contextLost = false;
+        this.lastTime = performance.now();
+        this.handleResize();
+        console.info('[tramsim] WebGL context restored');
+      },
+      false
+    );
 
     // Build ONLY the ultra-lightweight separate depot showcase scene on startup (instant launch!)
     // The full 6-route city of Karnapur loads progressively when the player clicks "Выйти на линию"
@@ -480,7 +526,8 @@ class KarnapurTramSim {
     const geos = new Set<THREE.BufferGeometry>();
     const mats = new Set<THREE.Material>();
     obj.traverse((child) => {
-      if ((child as THREE.Mesh).geometry) geos.add((child as THREE.Mesh).geometry);
+      const g = (child as THREE.Mesh).geometry;
+      if (g && !g.userData?.shared) geos.add(g);
       const m = (child as THREE.Mesh).material;
       if (Array.isArray(m)) m.forEach((x) => { if (!x.userData?.shared) mats.add(x); });
       else if (m && !m.userData?.shared) mats.add(m);
@@ -568,12 +615,14 @@ class KarnapurTramSim {
 
   private async initSharedCityAsync(): Promise<void> {
     if (this.world) return;
-    this.ui.setLoading(true, 0.02, 'Построение единой сети общих путей и стрелок…');
+    if (this.cityInitPromise) return this.cityInitPromise;
+    this.cityInitPromise = (async () => {
+    this.ui.setLoading(true, 0.02, 'Построение сети «Большой Карнапур»…');
     await yieldFrame();
 
     this.network = buildSharedTramNetwork();
     this.routeBundles = this.network.bundles;
-    this.ui.setLoading(true, 0.1, 'Сформировано 6 сквозных маршрутов и 12 стрелок…');
+    this.ui.setLoading(true, 0.1, 'Сформировано 6 маршрутов, 8 узлов и 3 моста…');
     await yieldFrame();
 
     this.world = await buildSharedWorldAsync(
@@ -601,6 +650,15 @@ class KarnapurTramSim {
     this.ui.setLoading(true, 1.0, 'Готово к отправлению!');
     await yieldFrame();
     this.ui.setLoading(false);
+    })();
+    try {
+      await this.cityInitPromise;
+    } catch (err) {
+      this.cityInitPromise = null;
+      this.ui.setLoading(false);
+      console.error('[tramsim] City init failed:', err);
+      throw err;
+    }
   }
 
   private computeDepotSpawnHeadS(exit: DepotExitTrack, lengthM: number): number {
@@ -729,6 +787,8 @@ class KarnapurTramSim {
     o.pantoPos = this.state ? (this.state.freeRoam ? 0 : this.state.pantographPos) : 1.0;
     o.pantoBounceM = this.state ? this.state.pantographBounceM : 0;
     o.pantoContact = this.state ? this.state.pantographContact : true;
+    o.pantoDewired = this.state ? Boolean(this.state.pantographDewired) : false;
+    o.pantoDewireSide = this.state ? (this.state.pantographDewireSide ?? 0) : 0;
     return o;
   }
 
@@ -1686,7 +1746,23 @@ class KarnapurTramSim {
       this.hudAccum = 1;
       return;
     }
-    this.state.pantographTarget = !this.state.pantographTarget;
+    if (this.state.pantographDewired) {
+      const kmh = Math.abs(this.state.speedMs) * 3.6;
+      if (kmh > 24) {
+        this.state.alert = {
+          text: 'Слишком быстро для постановки штанги (снизьте до 24 км/ч)',
+          kind: 'warn',
+          ttl: 2.4,
+        };
+        this.hudAccum = 1;
+        return;
+      }
+      this.state.pantographDewired = false;
+      this.state.pantographDewireSide = 0;
+      this.state.pantographTarget = true;
+    } else {
+      this.state.pantographTarget = !this.state.pantographTarget;
+    }
     const up = this.state.pantographTarget;
     this.audio.playHydraulic(up);
     this.audio.playSwitchClunk(up);
@@ -1835,13 +1911,13 @@ class KarnapurTramSim {
         center.z - Math.cos(ang) * dist * Math.cos(this.menuPitch)
       );
       // Shift look target slightly to camera-LEFT so the tram centers cleanly in the right 65% of screen!
-      const toTram = new THREE.Vector3().subVectors(center, desiredPos).normalize();
-      const camRight = new THREE.Vector3().crossVectors(toTram, new THREE.Vector3(0, 1, 0)).normalize();
+      const toTram = this._vD.subVectors(center, desiredPos).normalize();
+      const camRight = this._vE.crossVectors(toTram, this._worldUp).normalize();
       const panelFrac = window.innerWidth > 900 ? 0.2 : 0.0;
       const desiredLook = this._vC
         .copy(center)
-        .add(new THREE.Vector3(0, 0.35, 0))
         .addScaledVector(camRight, -dist * panelFrac);
+      desiredLook.y += 0.35;
 
       if (!this.camInitialized) {
         this.smoothCamPos.copy(desiredPos);
@@ -1937,8 +2013,8 @@ class KarnapurTramSim {
       );
       const desiredLook = this._vC
         .copy(center)
-        .addScaledVector(fwd, spec.lengthM * 0.25)
-        .add(new THREE.Vector3(0, 0.6, 0));
+        .addScaledVector(fwd, spec.lengthM * 0.25);
+      desiredLook.y += 0.6;
 
       if (!this.camInitialized) {
         this.smoothCamPos.copy(desiredPos);
@@ -1989,6 +2065,18 @@ class KarnapurTramSim {
 
   private loop = (now: number): void => {
     requestAnimationFrame(this.loop);
+    if (this.contextLost) return;
+    try {
+      this.tickFrame(now);
+    } catch (err) {
+      this.loopErrCount++;
+      if (this.loopErrCount <= 5) {
+        console.error('[tramsim] Frame error:', err);
+      }
+    }
+  };
+
+  private tickFrame(now: number): void {
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
     this.lastTime = now;
 
@@ -2258,7 +2346,7 @@ class KarnapurTramSim {
     }
 
     this.renderer.render(this.scene, this.camera);
-  };
+  }
 }
 
 new KarnapurTramSim();
