@@ -70,7 +70,7 @@ import { SimUI } from './ui/hud';
 const CAMERA_MODES: CameraMode[] = ['cab', 'chase', 'orbit', 'bogie', 'tower'];
 const CAMERA_LABELS: Record<CameraMode, string> = {
   cab: 'Кабина',
-  chase: 'Сзади',
+  chase: 'С улицы',
   orbit: 'Орбита',
   bogie: 'Тележка',
   tower: 'Вышка КС',
@@ -145,6 +145,13 @@ class KarnapurTramSim {
   private towerYaw = 0.08;
   private towerPitch = -0.06;
   private chaseYaw = 0.18;
+  private spotActive = false;
+  private spotPos = new THREE.Vector3();
+  private spotDir = new THREE.Vector3(1, 0, 0);
+  private spotSide = 1;
+  private spotZoomOffset = 0;
+  private spotTrackRef: TrackSpline | null = null;
+  private spotDepotId: string | null = null;
   private chasePitch = 0.22;
   private chaseDist = 17;
   private orbitYaw = 2.35;
@@ -1220,6 +1227,9 @@ class KarnapurTramSim {
     } else if (resolved === 'chase') {
       this.chaseYaw = 0.14;
       this.chasePitch = 0.2;
+      if (this.spotActive) this.spotSide *= -1;
+      this.spotActive = false;
+      this.spotZoomOffset = 0;
     } else if (resolved === 'orbit' && this.state) {
       // Position orbit at a clear front-right 3/4 angle relative to current tram heading
       const fwd = this.state.headSample.forward;
@@ -1640,11 +1650,14 @@ class KarnapurTramSim {
               this.state.upcomingSwitch = null;
               this.physics.setActiveTrack(turnEdge.spline, spec, currRel, undefined, this.state);
               const arrow = branch.turnSide === 0 ? '↑' : branch.turnSide < 0 ? '↰' : '↱';
+              const isLayover = turnEdge.isLoop && turnEdge.routes.length === 0;
               this.physics.setAlert(
                 this.state,
-                `Стрелка ${arrow} ${branch.label} · на №${destBundle.spec.number}`,
-                'info',
-                2.8,
+                isLayover
+                  ? `Кольцо ${arrow} ${branch.label} — можно остановиться и постоять`
+                  : `Стрелка ${arrow} ${branch.label} · на №${destBundle.spec.number}`,
+                isLayover ? 'good' : 'info',
+                isLayover ? 4.2 : 2.8,
                 true
               );
               this.audio.playJointClack(0.95, this.state.speedMs, true);
@@ -1994,59 +2007,119 @@ class KarnapurTramSim {
       return;
     }
 
-    if (Math.abs(this.camera.fov - 56) > 0.2) {
-      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, 56, Math.min(1, dt * 6));
-      this.camera.updateProjectionMatrix();
-    }
-
     if (this.camMode === 'chase') {
-      if (!this.state) return;
-      if (this.input.isDragging) {
-        this.chaseYaw = THREE.MathUtils.clamp(this.chaseYaw - drag.dx * 0.005, -2.6, 2.6);
-        this.chasePitch = THREE.MathUtils.clamp(this.chasePitch + drag.dy * 0.0045, 0.04, 0.95);
-      }
+      // Stationary street-level tracking (fly-by) camera placed ahead of the tram, smoothly panning as it passes!
+      if (!this.state || !this.mainTrack) return;
       if (drag.wheel !== 0) {
-        this.chaseDist = THREE.MathUtils.clamp(this.chaseDist + drag.wheel * 0.01, 9, 36);
+        this.spotZoomOffset = THREE.MathUtils.clamp(this.spotZoomOffset + drag.wheel * 0.018, -16, 22);
       }
+      const curDepotId = this.activeDepot ? this.activeDepot.exit.id : null;
       const fwd = this.state.headSample.forward;
-      const baseAng = Math.atan2(fwd.x, fwd.z);
-      const ang = baseAng + this.chaseYaw;
-      // Keep chase camera smoothly tucked inside the 42 m depot hall (below trusses & ahead of rear wall!) until exit
-      let effDist = this.chaseDist;
-      let effPitch = this.chasePitch;
-      if (this.activeDepot) {
-        const tOut = THREE.MathUtils.clamp((this.state.headS - (this.activeDepot.exit.gateS - 4)) / 14, 0, 1);
-        const centerS = this.state.headS - spec.lengthM * 0.5;
-        const maxHallDist = Math.max(7.2, centerS - 2.4);
-        effDist = THREE.MathUtils.lerp(Math.min(this.chaseDist, maxHallDist), this.chaseDist, tOut);
-        effPitch = THREE.MathUtils.lerp(Math.min(this.chasePitch, 0.14), this.chasePitch, tOut);
-      }
-      const rawCamY = center.y + 1.05 + effDist * Math.sin(effPitch);
-      const cappedCamY = this.activeDepot && this.state.headS < this.activeDepot.exit.gateS + 4
-        ? Math.min(rawCamY, 4.6)
-        : rawCamY;
-      const desiredPos = this._vB.set(
-        center.x - Math.sin(ang) * effDist * Math.cos(effPitch),
-        Math.max(this.state.headSample.basePos.y + 0.9, cappedCamY),
-        center.z - Math.cos(ang) * effDist * Math.cos(effPitch)
-      );
-      const desiredLook = this._vC
-        .copy(center)
-        .addScaledVector(fwd, spec.lengthM * 0.25);
-      desiredLook.y += 0.6;
+      const right = this.state.headSample.right;
+      const isAlley = this.state.headSample.zone === 'alley';
+      const absSpd = Math.abs(this.state.speedMs);
+      const travelSign = this.state.speedMs < -0.5 ? -1 : 1;
 
-      if (!this.camInitialized) {
-        this.smoothCamPos.copy(desiredPos);
-        this.smoothCamLook.copy(desiredLook);
+      const needRespawn = (): boolean => {
+        if (!this.spotActive || !this.camInitialized) return true;
+        if (this.spotTrackRef !== this.mainTrack || this.spotDepotId !== curDepotId) return true;
+        const dx = center.x - this.spotPos.x;
+        const dz = center.z - this.spotPos.z;
+        const dist = Math.hypot(dx, dz);
+        const along = dx * this.spotDir.x + dz * this.spotDir.z;
+        const retireAhead = isAlley ? 18 : THREE.MathUtils.clamp(24 + absSpd * 1.15, 24, 42);
+        const maxDist = isAlley ? 44 : 88;
+        if (along > retireAhead) return true;
+        if (dist > maxDist) return true;
+        return false;
+      };
+
+      if (needRespawn()) {
+        if (this.spotActive) this.spotSide *= -1;
+        this.spotTrackRef = this.mainTrack;
+        this.spotDepotId = curDepotId;
+        this.spotDir.copy(fwd).multiplyScalar(travelSign).setY(0).normalize();
+
+        if (this.state.freeRoam) {
+          const ahead = THREE.MathUtils.clamp(24 + absSpd * 1.25, 24, 44);
+          this.spotPos.set(
+            center.x + fwd.x * travelSign * ahead + right.x * this.spotSide * 6.0,
+            this.state.headSample.basePos.y + 1.9,
+            center.z + fwd.z * travelSign * ahead + right.z * this.spotSide * 6.0
+          );
+        } else if (this.activeDepot && this.state.headS < this.activeDepot.exit.gateS + 2) {
+          // Framed right outside the depot apron looking back toward the opening hall doors!
+          const gateS = Math.min(this.mainTrack.totalLength - 4, this.activeDepot.exit.gateS + 14);
+          const gs = this.mainTrack.sample(gateS);
+          this.spotPos.set(
+            gs.basePos.x + gs.right.x * this.spotSide * 5.2,
+            gs.basePos.y + 1.85,
+            gs.basePos.z + gs.right.z * this.spotSide * 5.2
+          );
+          this.spotDir.copy(gs.forward).setY(0).normalize();
+        } else {
+          const ahead = isAlley
+            ? THREE.MathUtils.clamp(14 + absSpd * 1.1, 14, 21)
+            : THREE.MathUtils.clamp(26 + absSpd * 1.45, 26, 48);
+          const rawS = this.state.headS + travelSign * ahead;
+          const targetS = this.mainTrack.isOpen
+            ? THREE.MathUtils.clamp(rawS, 4, Math.max(4, this.mainTrack.totalLength - 4))
+            : rawS;
+          const ts = this.mainTrack.sample(targetS);
+          const zt = ts.zone;
+          const sf = ts.surface;
+          let lat = 6.2;
+          let eyeH = 1.95;
+          if (zt === 'alley') {
+            lat = 2.2;
+            eyeH = 1.55;
+          } else if (sf === 'bridge' || sf === 'viaduct' || sf === 'canal_bridge') {
+            lat = 5.3;
+            eyeH = 2.05;
+          } else if (zt === 'forest') {
+            lat = 4.6;
+            eyeH = 1.85;
+          } else if (zt === 'village') {
+            lat = 5.1;
+            eyeH = 1.8;
+          }
+          this.spotPos.set(
+            ts.basePos.x + ts.right.x * this.spotSide * lat,
+            ts.basePos.y + eyeH,
+            ts.basePos.z + ts.right.z * this.spotSide * lat
+          );
+          this.spotDir.copy(ts.forward).multiplyScalar(travelSign).setY(0).normalize();
+        }
+        this.spotActive = true;
+        this.smoothCamPos.copy(this.spotPos);
+        this.smoothCamLook.copy(center).setY(center.y + 1.15);
         this.camInitialized = true;
-      } else {
-        const k = Math.min(1, dt * 6.5);
-        this.smoothCamPos.lerp(desiredPos, k);
-        this.smoothCamLook.lerp(desiredLook, k);
       }
-      this.camera.position.copy(this.smoothCamPos);
+
+      const desiredLook = this._vC.copy(center).addScaledVector(fwd, spec.lengthM * 0.14 * travelSign);
+      desiredLook.y += 1.05;
+      const distToTram = this.spotPos.distanceTo(desiredLook);
+      // Smooth camera-operator pan: slightly crisper when tram sweeps right past the lens!
+      const panRate = distToTram < 14 ? 7.2 : 4.4;
+      const panK = 1 - Math.exp(-Math.max(0.001, dt) * panRate);
+      this.smoothCamLook.lerp(desiredLook, panK);
+
+      const targetFov = THREE.MathUtils.clamp(
+        THREE.MathUtils.mapLinear(THREE.MathUtils.clamp(distToTram, 7, 48), 7, 48, 56, 39) + this.spotZoomOffset,
+        24,
+        82
+      );
+      if (Math.abs(this.camera.fov - targetFov) > 0.08) {
+        this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, 1 - Math.exp(-dt * 3.6));
+        this.camera.updateProjectionMatrix();
+      }
+      this.camera.position.copy(this.spotPos);
       this.camera.lookAt(this.smoothCamLook);
     } else if (this.camMode === 'orbit') {
+      if (Math.abs(this.camera.fov - 56) > 0.2) {
+        this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, 56, Math.min(1, dt * 6));
+        this.camera.updateProjectionMatrix();
+      }
       if (!this.state) return;
       if (this.input.isDragging) {
         this.orbitYaw -= drag.dx * 0.006;
@@ -2072,6 +2145,10 @@ class KarnapurTramSim {
       this.camera.position.copy(this.smoothCamPos);
       this.camera.lookAt(this.smoothCamLook);
     } else {
+      if (Math.abs(this.camera.fov - 56) > 0.2) {
+        this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, 56, Math.min(1, dt * 6));
+        this.camera.updateProjectionMatrix();
+      }
       // Dramatic low trackside bogie & aged-rail inspection camera!
       const localEye = this._vB.set(2.9, 0.92, -headCar.length * 0.5 - 2.4);
       localEye.applyQuaternion(headCar.group.quaternion).add(headCar.group.position);

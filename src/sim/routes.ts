@@ -27,6 +27,7 @@ export const NO_SIGNAL_ZONES: ReadonlySet<ZoneType> = new Set<ZoneType>([
   'viaduct',
   'highway',
   'village',
+  'alley',
 ]);
 
 /** Shared Karna Bridge geometry constants (central east-west river spine, Route 4) */
@@ -280,6 +281,14 @@ export function classifyRoutePoint(
   fx: number,
   fz: number
 ): PointClassification {
+  // Narrow historic market alley for route №9 (Торговые ряды): tight shopfronts, 10 km/h speed limit, 0 signals!
+  if (routeId === 'route9') {
+    if (x > -1045 && x < -515 && z < -265) {
+      return { surface: 'cobble', zone: 'alley', speedLimit: 10, wear: 1.35 };
+    }
+    return { surface: 'cobble', zone: 'bazaar', speedLimit: 24, wear: 1.2 };
+  }
+
   // Suburban route №31 (Шоссе М-4 -> д. Луговая): dedicated grass/ballast right-of-way, zero signals
   if (routeId === 'route31') {
     if (x > 2180 && z < 1300) {
@@ -403,6 +412,28 @@ export const ROUTE_SPECS: Record<RouteId, RouteSpec> = {
     badges: ['Мост Карна', 'Депо Западное', '~5.3 км'],
     aiTramCount: 2,
     carCount: 10,
+  },
+  route9: {
+    id: 'route9',
+    number: '9',
+    name: 'Ратуша — Торговый переулок',
+    shortName: '№9 · Старый базар',
+    subtitle: 'Узкая улочка между магазинчиками · 10 км/ч · Ратушное кольцо',
+    difficulty: 'Средняя',
+    description:
+      'Короткий, но очень атмосферный маршрут через тесный брусчатый переулок Старого базара: красочные лавки, полосатые маркизы и гирлянды прямо у борта вагона, строгое ограничение скорости 10 км/ч и собственное разворотное кольцо у Площади Ратуши.',
+    hasBridge: false,
+    isDogbone: false,
+    baseWear: 1.28,
+    spawnU: 0.02,
+    defaultWeather: 'sunset',
+    controlPoints: buildRoute22Points(),
+    segments: [],
+    stops: [],
+    signals: [],
+    badges: ['Узкий переулок', '10 км/ч', '~2.5 км'],
+    aiTramCount: 1,
+    carCount: 0,
   },
   route12: {
     id: 'route12',
@@ -543,6 +574,7 @@ export const ROUTE_ORDER: RouteId[] = [
   'route4',
   'route12',
   'route31',
+  'route9',
   'route1',
   'route7',
   'route18',

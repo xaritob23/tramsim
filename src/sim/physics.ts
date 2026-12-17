@@ -55,6 +55,7 @@ const ZONE_LABELS: Record<ZoneType, string> = {
   promenade: 'Речная набережная',
   highway: 'Шоссе М-4',
   village: 'д. Луговая',
+  alley: 'Торговый переулок',
 };
 
 const FAULT_META: Record<ServiceFaultType, { title: string; duration: number }> = {
