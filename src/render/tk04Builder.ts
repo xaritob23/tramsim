@@ -122,7 +122,7 @@ function makeFleetStencilTexture(
 }
 
 /**
- * Builds the early-2000s ТК-04 «Спектр» (КТЗ, 2002) — inspired by 71-619 (КТМ-19) & ЛМ-99:
+ * Builds the early-2000s ТК-04 «Импульс» (КТЗ, 2002) — inspired by 71-619 (КТМ-19) & ЛМ-99:
  * - High-floor 4-axle 14.6 m carbody with 4 plug-slide doors (1-2-2-1) strictly clear of bogies (z = ±4.20 m)
  * - Sculpted 4-segment rounded fiberglass front & rear masks (shared-vertex watertight prisms, zero gaps)
  * - Twin round halogen block headlights, fog lamps, amber dot-matrix LED displays (front/side/rear)

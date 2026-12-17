@@ -111,7 +111,7 @@ export const TRAM_SPECS: Record<TramId, TramSpec> = {
   },
   tk04: {
     id: 'tk04',
-    name: 'ТК-04 «Спектр»',
+    name: 'ТК-04 «Импульс»',
     shortName: 'ТК-04',
     subtitle: 'Классика 2000-х · КТЗ · 4 двери (1-2-2-1)',
     era: '2002 · КТЗ (Карнапурский завод)',
