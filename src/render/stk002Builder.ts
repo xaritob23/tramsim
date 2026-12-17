@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { TramLivery, TramSpec } from '../types';
 import {
   applyBodyLiveryUVs,
+  applyCarMetricUVs,
   buildDirtyWindshieldTexture,
   buildLiverySideTexture,
   buildWeatheredPanelTexture,
@@ -74,6 +75,9 @@ export function buildStkBogie(
     cross.position.set(0, 0.35, sz);
     group.add(cross);
   }
+  if (isDirty) {
+    applyCarMetricUVs(group, [{ mats: new Set<THREE.Material>([frameMat]), tileU: 1.6, tileV: 1.6 }]);
+  }
 
   for (const az of [-0.9, 0.9]) {
     const axle = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 1.56, 8), frameMat);
@@ -99,14 +103,14 @@ export function buildStkBogie(
 }
 
 /** Builds a sleek, accurately articulated single-arm half-pantograph for СТК-002 */
-function buildStkPantograph(roofBaseY: number, zPos: number, isDirty: boolean): CollectorRig {
+export function buildStkPantograph(roofBaseY: number, zPos: number, isDirty: boolean, armColor?: string): CollectorRig {
   const pivot = new THREE.Group();
   pivot.position.set(0, roofBaseY, zPos);
 
   const armMat = new THREE.MeshStandardMaterial({
-    color: isDirty ? '#524940' : '#404a54',
+    color: armColor ?? (isDirty ? '#524940' : '#404a54'),
     roughness: isDirty ? 0.84 : 0.4,
-    metalness: 0.72,
+    metalness: armColor ? 0.42 : 0.72,
   });
   const rodMat = new THREE.MeshStandardMaterial({
     color: isDirty ? '#61594f' : '#737d87',
@@ -277,7 +281,7 @@ function buildStkPantograph(roofBaseY: number, zPos: number, isDirty: boolean): 
   };
 }
 
-type V3 = [number, number, number];
+export type V3 = [number, number, number];
 
 /**
  * Builds a watertight 8-vertex hexahedral prism (12 triangles, outward-facing normals,
@@ -285,7 +289,7 @@ type V3 = [number, number, number];
  * `f` = 4 corners in CCW order when viewed from outside the front face: [BL, BR, TR, TL].
  * `b` = matching 4 corners of the opposite (back/inner) face: [BL, BR, TR, TL].
  */
-function makeHexPrismGeo(f: [V3, V3, V3, V3], b: [V3, V3, V3, V3]): THREE.BufferGeometry {
+export function makeHexPrismGeo(f: [V3, V3, V3, V3], b: [V3, V3, V3, V3]): THREE.BufferGeometry {
   const positions: number[] = [];
   const pushQuad = (p0: V3, p1: V3, p2: V3, p3: V3) => {
     positions.push(...p0, ...p1, ...p2, ...p0, ...p2, ...p3);
@@ -1166,6 +1170,13 @@ export function buildStk002(
     isPlayer,
   });
   group.add(lightRig.root);
+
+  // Uniform metric carbody-space UVs for upper panels, roof, and any lower-belt piece not yet mapped by applyBodyLiveryUVs
+  applyCarMetricUVs(group, [
+    { mats: new Set<THREE.Material>([lowerPaintMat]), tileU: livery.pattern === 'wave' ? 6.4 : 4.0, yMin: FLOOR_Y, yMax: WAIST_Y },
+    { mats: new Set<THREE.Material>([upperPaintMat]), tileU: 2.6, tileV: 1.6 },
+    { mats: new Set<THREE.Material>([roofMat]), tileU: 2.8, tileV: 2.8 },
+  ]);
 
   return {
     group,

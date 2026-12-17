@@ -72,7 +72,7 @@ const CAMERA_LABELS: Record<CameraMode, string> = {
   cab: 'Кабина',
   chase: 'С улицы',
   orbit: 'Орбита',
-  bogie: 'Тележка',
+  bogie: 'Салон',
   tower: 'Вышка КС',
   free: 'Свободная',
 };
@@ -157,6 +157,10 @@ class KarnapurTramSim {
   private orbitYaw = 2.35;
   private orbitPitch = 0.24;
   private orbitDist = 16;
+  private salonYaw = 0;
+  private salonPitch = -0.02;
+  private salonFov = 72;
+  private salonSeatIdx = 0;
   private freeCamPos = new THREE.Vector3();
   private freeCamVel = new THREE.Vector3();
   private freeCamYaw = 0;
@@ -293,6 +297,7 @@ class KarnapurTramSim {
       onToggleDoor: (idx) => this.toggleDoor(idx),
       onBell: () => this.ringBell(),
       onToggleLights: () => this.toggleLights(),
+      onSetSalonLight: (p) => this.setSalonLight(p),
       onToggleWipers: () => this.toggleWipers(),
       onTogglePantograph: () => this.togglePantograph(),
       onToggleReverser: () => this.toggleReverser(),
@@ -345,6 +350,7 @@ class KarnapurTramSim {
       onToggleDoor: (idx) => this.toggleDoor(idx),
       onBell: () => this.ringBell(),
       onToggleLights: () => this.toggleLights(),
+      onToggleSalonLight: () => this.toggleSalonLight(),
       onToggleWipers: () => this.toggleWipers(),
       onTogglePantograph: () => this.togglePantograph(),
       onCycleCamera: () => this.cycleCamera(),
@@ -719,6 +725,7 @@ class KarnapurTramSim {
       this.playerRig = null;
     }
     const spec = TRAM_SPECS[this.selectedTram];
+    this.traffic?.setPlayerTram(this.selectedTram);
     const route = ROUTE_SPECS[this.selectedRoute];
     const routeLabel = route.name.split('—').pop()?.trim().toUpperCase() ?? 'КОЛЬЦО';
 
@@ -796,6 +803,8 @@ class KarnapurTramSim {
     o.pantoBounceM = this.state ? this.state.pantographBounceM : 0;
     o.pantoContact = this.state ? this.state.pantographContact : true;
     o.pantoDewired = this.state ? Boolean(this.state.pantographDewired) : false;
+    o.salonLightLevel = this.state && !this.state.salonLightAuto ? this.state.salonLightLevel : undefined;
+    o.salonLightWarm = this.state ? this.state.salonLightWarm : true;
     o.pantoDewireSide = this.state ? (this.state.pantographDewireSide ?? 0) : 0;
     return o;
   }
@@ -1210,6 +1219,7 @@ class KarnapurTramSim {
   private setCamera(mode: CameraMode): void {
     const isService = Boolean(TRAM_SPECS[this.selectedTram].isService);
     const resolved: CameraMode = mode === 'tower' && !isService ? 'chase' : mode;
+    const wasSame = this.camMode === resolved;
     if (resolved !== 'free') {
       this.input.setFreeCamMode(false);
     }
@@ -1236,6 +1246,16 @@ class KarnapurTramSim {
       const baseAng = Math.atan2(fwd.x, fwd.z);
       this.orbitYaw = baseAng + 0.85;
       this.orbitPitch = 0.24;
+    } else if (resolved === 'bogie') {
+      const spots = this.getSalonViewpoints(this.selectedTram);
+      this.salonSeatIdx = wasSame ? (this.salonSeatIdx + 1) % spots.length : 0;
+      const sp = spots[this.salonSeatIdx];
+      this.salonYaw = sp.yaw;
+      this.salonPitch = sp.pitch;
+      this.salonFov = 72;
+      if (wasSame && this.state && this.physics && this.mode === 'playing') {
+        this.physics.setAlert(this.state, `Салон · ${sp.label} (${this.salonSeatIdx + 1}/${spots.length})`, 'info', 1.6, true);
+      }
     }
 
     this.camInitialized = false;
@@ -1336,6 +1356,75 @@ class KarnapurTramSim {
       this.physics.setAlert(this.state, label, 'info', 1.35, true);
     }
     this.hudAccum = 1;
+  }
+
+  private setSalonLight(patch: { auto?: boolean; level?: number; warm?: boolean }): void {
+    if (!this.state) return;
+    if (patch.auto !== undefined) this.state.salonLightAuto = patch.auto;
+    if (patch.level !== undefined) this.state.salonLightLevel = THREE.MathUtils.clamp(patch.level, 0, 1);
+    if (patch.warm !== undefined) this.state.salonLightWarm = patch.warm;
+    this.hudAccum = 1;
+  }
+
+  private toggleSalonLight(): void {
+    if (!this.state) return;
+    let label: string;
+    if (this.state.salonLightAuto) {
+      this.state.salonLightAuto = false;
+      this.state.salonLightLevel = 1.0;
+      label = 'Свет в салоне: Яркий (100%) [J]';
+    } else if (this.state.salonLightLevel > 0.65) {
+      this.state.salonLightLevel = 0.45;
+      label = 'Свет в салоне: Тусклый (45%) [J]';
+    } else if (this.state.salonLightLevel > 0.05) {
+      this.state.salonLightLevel = 0.0;
+      label = 'Свет в салоне: Выключен [J]';
+    } else {
+      this.state.salonLightAuto = true;
+      label = 'Свет в салоне: Авто [J]';
+    }
+    this.audio.playNotchClick(this.state.salonLightAuto || this.state.salonLightLevel > 0);
+    if (this.physics) this.physics.setAlert(this.state, label, 'info', 1.4, true);
+    this.hudAccum = 1;
+  }
+
+  private getSalonViewpoints(tramId: TramId): { carIdx: number; x: number; y: number; z: number; yaw: number; pitch: number; label: string }[] {
+    if (tramId === 'ts02') {
+      return [
+        { carIdx: 0, x: 0.0, y: 2.34, z: 1.55, yaw: Math.PI, pitch: -0.05, label: 'вид через гармошку' },
+        { carIdx: 1, x: 0.0, y: 2.34, z: 1.35, yaw: 0, pitch: -0.04, label: '2-я секция → гармошка' },
+        { carIdx: 0, x: -0.1, y: 2.32, z: 1.4, yaw: 0, pitch: -0.03, label: '1-я секция → вперёд' },
+      ];
+    }
+    if (tramId === 'tk01_sme') {
+      return [
+        { carIdx: 0, x: 0.0, y: 2.34, z: 2.4, yaw: 0, pitch: -0.03, label: '1-й вагон' },
+        { carIdx: 1, x: 0.0, y: 2.34, z: 2.1, yaw: 0, pitch: -0.03, label: '2-й вагон (прицеп)' },
+        { carIdx: 0, x: 0.05, y: 2.34, z: -2.0, yaw: Math.PI, pitch: -0.04, label: '1-й вагон → назад' },
+      ];
+    }
+    if (tramId === 'tk04') {
+      return [
+        { carIdx: 0, x: 0.06, y: 2.34, z: 3.4, yaw: 0, pitch: -0.02, label: 'хвост салона → вперёд' },
+        { carIdx: 0, x: 0.08, y: 2.34, z: -3.2, yaw: Math.PI, pitch: -0.03, label: 'начало салона → назад' },
+        { carIdx: 0, x: -0.78, y: 2.02, z: 0.4, yaw: 0.30, pitch: -0.01, label: 'у окна (2+1)' },
+      ];
+    }
+    if (tramId === 'stk002' || tramId === 'stk002_dirty') {
+      return [
+        { carIdx: 0, x: 0.0, y: 2.02, z: 3.6, yaw: 0, pitch: -0.02, label: 'центр салона → вперёд' },
+        { carIdx: 0, x: 0.04, y: 2.02, z: -3.2, yaw: Math.PI, pitch: -0.03, label: 'начало салона → назад' },
+        { carIdx: 0, x: -0.68, y: 1.72, z: 0.5, yaw: 0.28, pitch: -0.01, label: 'у окна' },
+      ];
+    }
+    if (tramId === 'sv04') {
+      return [{ carIdx: 0, x: 0.0, y: 2.32, z: -2.4, yaw: 0, pitch: -0.04, label: 'служебная кабина' }];
+    }
+    return [
+      { carIdx: 0, x: 0.0, y: 2.34, z: 2.6, yaw: 0, pitch: -0.03, label: 'хвост салона → вперёд' },
+      { carIdx: 0, x: 0.04, y: 2.34, z: -1.8, yaw: Math.PI, pitch: -0.04, label: 'перед салона → назад' },
+      { carIdx: 0, x: -0.58, y: 2.02, z: 0.6, yaw: 0.35, pitch: -0.02, label: 'место у окна' },
+    ];
   }
 
   /** Find the nearest upcoming diverging switch ahead along the current route's shared edges */
@@ -2145,17 +2234,34 @@ class KarnapurTramSim {
       this.camera.position.copy(this.smoothCamPos);
       this.camera.lookAt(this.smoothCamLook);
     } else {
-      if (Math.abs(this.camera.fov - 56) > 0.2) {
-        this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, 56, Math.min(1, dt * 6));
+      // Interior passenger salon camera (360° mouselook, scroll zoom, press 4 again to move seat/section!)
+      if (this.input.isDragging) {
+        this.salonYaw -= drag.dx * 0.0048;
+        this.salonPitch = THREE.MathUtils.clamp(this.salonPitch - drag.dy * 0.0042, -0.62, 0.54);
+      }
+      if (drag.wheel !== 0) {
+        this.salonFov = THREE.MathUtils.clamp(this.salonFov + (drag.wheel > 0 ? 3 : -3), 46, 90);
+      }
+      const spots = this.getSalonViewpoints(this.selectedTram);
+      const sp = spots[this.salonSeatIdx % spots.length];
+      const car = activeRig.cars[Math.min(sp.carIdx, activeRig.cars.length - 1)] ?? headCar;
+      const j = this.mode === 'playing' && this.state ? this.state.joltIntensity : 0;
+      const eyeWorld = this._vB
+        .set(
+          sp.x + Math.sin(this.simTime * 21) * 0.009 * j,
+          sp.y + Math.cos(this.simTime * 25) * 0.012 * j,
+          sp.z
+        )
+        .applyQuaternion(car.group.quaternion)
+        .add(car.group.position);
+      this.camera.position.copy(eyeWorld);
+      this._euler.set(this.salonPitch, this.salonYaw, Math.sin(this.simTime * 17) * 0.005 * j, 'YXZ');
+      this._qB.setFromEuler(this._euler);
+      this.camera.quaternion.copy(car.group.quaternion).multiply(this._qB);
+      if (Math.abs(this.camera.fov - this.salonFov) > 0.15) {
+        this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, this.salonFov, Math.min(1, dt * 8));
         this.camera.updateProjectionMatrix();
       }
-      // Dramatic low trackside bogie & aged-rail inspection camera!
-      const localEye = this._vB.set(2.9, 0.92, -headCar.length * 0.5 - 2.4);
-      localEye.applyQuaternion(headCar.group.quaternion).add(headCar.group.position);
-      const localLook = this._vC.set(0.4, 0.72, -headCar.length * 0.5 + 3.2);
-      localLook.applyQuaternion(headCar.group.quaternion).add(headCar.group.position);
-      this.camera.position.copy(localEye);
-      this.camera.lookAt(localLook);
     }
   }
 
@@ -2191,7 +2297,7 @@ class KarnapurTramSim {
         this.previewDoorWarning = Math.max(0, this.previewDoorWarning - dt);
       }
       const isStk = this.selectedTram === 'stk002' || this.selectedTram === 'stk002_dirty';
-      const openSpd = isStk ? 0.72 : 0.62;
+      const openSpd = isStk ? 0.72 : this.selectedTram === 'tk04' ? 0.7 : 0.62;
       const closeSpd = openSpd * 0.82;
       const target = this.previewDoorsOpen ? 1 : 0;
       let maxP = 0;

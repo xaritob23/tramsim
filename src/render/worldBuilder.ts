@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { RouteId, SurfaceType, TrackSample } from '../types';
+import { applyCarMetricUVs } from '../sim/livery';
 import {
   CANAL_BRIDGE,
   FOREST_LAKE,
@@ -533,7 +534,7 @@ function buildCatenary(
   poleOffsetRight: number | ((s: TrackSample) => number),
   lampBulbMat: THREE.MeshBasicMaterial,
   addCityWires: boolean,
-  skipPolesPredicate?: (s: TrackSample) => boolean,
+  skipPolesPredicate?: (s: TrackSample, px: number, pz: number) => boolean,
   isForestWood = false
 ): void {
   const poleMat = isForestWood
@@ -582,26 +583,50 @@ function buildCatenary(
   }
   root.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(msgPts), wireMat));
 
-  // Poles, bracket arms & streetlamp bulbs
+  // Poles, bracket arms, streetlamp brackets, cobra housings & sodium bulbs (all physically joined to tilted poles!)
   const poleMatrices: THREE.Matrix4[] = [];
   const armMatrices: THREE.Matrix4[] = [];
+  const hoodMatrices: THREE.Matrix4[] = [];
   const bulbMatrices: THREE.Matrix4[] = [];
   const tangledPts: number[] = [];
 
   const dummy = new THREE.Object3D();
   const m4 = new THREE.Matrix4();
+  const poleM4 = new THREE.Matrix4();
   const negFwd = new THREE.Vector3();
   const poleTops: THREE.Vector3[] = [];
+  const _ptA = new THREE.Vector3();
+  const _ptB = new THREE.Vector3();
+  const _dir = new THREE.Vector3();
+  const _side = new THREE.Vector3();
+  const _up = new THREE.Vector3();
+  const _strutM = new THREE.Matrix4();
+
+  const pushBeam = (a: THREE.Vector3, b: THREE.Vector3, sy = 1, sz = 1) => {
+    _dir.subVectors(b, a);
+    const len = _dir.length();
+    if (len < 0.01) return;
+    _dir.multiplyScalar(1 / len);
+    _side.crossVectors(_dir, WORLD_UP);
+    if (_side.lengthSq() < 1e-4) _side.set(1, 0, 0);
+    else _side.normalize();
+    _up.crossVectors(_side, _dir).normalize();
+    _strutM.makeBasis(_dir, _up, _side);
+    dummy.position.addVectors(a, b).multiplyScalar(0.5);
+    dummy.quaternion.setFromRotationMatrix(_strutM);
+    dummy.scale.set(len, sy, sz);
+    dummy.updateMatrix();
+    armMatrices.push(dummy.matrix.clone());
+  };
 
   for (let p = 0; p < track.poleCount; p++) {
     const smp = track.sample(p * track.poleSpacing);
-    if (skipPolesPredicate && skipPolesPredicate(smp)) continue;
-
     const isBridge = smp.surface === 'bridge' || smp.surface === 'canal_bridge';
     const rawOffset = typeof poleOffsetRight === 'function' ? poleOffsetRight(smp) : poleOffsetRight;
     const effOffset = smp.surface === 'viaduct' ? 7.35 : rawOffset;
     const px = smp.basePos.x + smp.right.x * effOffset;
     const pz = smp.basePos.z + smp.right.z * effOffset;
+    if (skipPolesPredicate && skipPolesPredicate(smp, px, pz)) continue;
     const py = smp.basePos.y;
     const h = 7.4;
 
@@ -610,34 +635,69 @@ function buildCatenary(
       negFwd.copy(smp.forward).negate();
       m4.makeBasis(smp.right, WORLD_UP, negFwd);
       dummy.quaternion.setFromRotationMatrix(m4);
-      // Authentic leaning crooked Karnapur iron poles!
-      dummy.rotateZ((rng() - 0.5) * 0.065);
-      dummy.rotateX((rng() - 0.5) * 0.05);
+      // Authentic gently leaning Karnapur iron poles
+      dummy.rotateZ((rng() - 0.5) * 0.055);
+      dummy.rotateX((rng() - 0.5) * 0.04);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
-      poleMatrices.push(dummy.matrix.clone());
+      poleM4.copy(dummy.matrix);
+      poleMatrices.push(poleM4.clone());
 
-      // Cantilever arm reaching back over track centerline (x = -effOffset)
-      const armLen = Math.abs(effOffset) + 0.5;
-      const midX = smp.basePos.x + smp.right.x * (effOffset * 0.5);
-      const midZ = smp.basePos.z + smp.right.z * (effOffset * 0.5);
-      dummy.position.set(midX, py + 5.75, midZ);
-      dummy.quaternion.setFromRotationMatrix(m4);
-      dummy.scale.set(armLen, 1, 1);
-      dummy.updateMatrix();
-      armMatrices.push(dummy.matrix.clone());
+      // Helper to evaluate exact world point on the tilted pole axis at height yAboveBase (0..h)
+      const poleAt = (yAboveBase: number, out: THREE.Vector3) =>
+        out.set(0, yAboveBase - h * 0.5, 0).applyMatrix4(poleM4);
 
-      // Warm sodium streetlamp bulb mounted halfway out toward street (skipped on rustic forest line!)
+      const towardTrack = effOffset >= 0 ? -1 : 1;
+      // Cantilever arm reaching directly from tilted pole shaft out past track centerline (0 mm gap!)
+      poleAt(5.75, _ptA);
+      _ptB.set(
+        smp.basePos.x + smp.right.x * (towardTrack * 0.45),
+        py + 5.75,
+        smp.basePos.z + smp.right.z * (towardTrack * 0.45)
+      );
+      pushBeam(_ptA, _ptB, 1.0, 1.0);
+
+      // Diagonal stay brace anchoring cantilever arm up to tilted pole shaft
+      if (!isForestWood) {
+        const braceMid = _ptA.clone().lerp(_ptB, 0.48);
+        poleAt(6.42, _ptA);
+        pushBeam(_ptA, braceMid, 0.55, 0.55);
+      }
+
+      // Warm sodium streetlamp mounted via angled gooseneck bracket + metal cobra housing right on the tilted pole!
       if (!isForestWood && smp.surface !== 'grass') {
-        const lx = smp.basePos.x + smp.right.x * (effOffset * 0.72);
-        const lz = smp.basePos.z + smp.right.z * (effOffset * 0.72);
-        dummy.position.set(lx, py + 6.95, lz);
+        const reach = Math.min(2.15, Math.max(0.9, Math.abs(effOffset) * 0.3));
+        poleAt(6.62, _ptA);
+        const topRef = poleAt(7.24, new THREE.Vector3());
+        _ptB.set(
+          topRef.x + smp.right.x * (towardTrack * reach),
+          topRef.y,
+          topRef.z + smp.right.z * (towardTrack * reach)
+        );
+        pushBeam(_ptA, _ptB, 0.72, 0.72);
+        // Short lower strut triangulating the streetlamp bracket cleanly to the pole
+        const elbow = _ptA.clone().lerp(_ptB, 0.52);
+        poleAt(6.28, _ptA);
+        pushBeam(_ptA, elbow, 0.48, 0.48);
+
+        // Metal cobra-head luminaire hood at the exact tip of the bracket arm
+        dummy.position.set(
+          _ptB.x + smp.right.x * (towardTrack * 0.22),
+          _ptB.y + 0.02,
+          _ptB.z + smp.right.z * (towardTrack * 0.22)
+        );
+        dummy.quaternion.setFromRotationMatrix(m4);
         dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        hoodMatrices.push(dummy.matrix.clone());
+
+        // Glowing sodium diffuser lens nestled directly flush underneath the metal hood
+        dummy.position.y -= 0.085;
         dummy.updateMatrix();
         bulbMatrices.push(dummy.matrix.clone());
       }
 
-      poleTops.push(new THREE.Vector3(px, py + 5.2, pz));
+      poleTops.push(poleAt(5.2, new THREE.Vector3()));
 
       // Chaotic tangled utility cables between poles & nearby buildings in dense zones
       if (
@@ -698,13 +758,25 @@ function buildCatenary(
     for (let i = 0; i < armMatrices.length; i++) aInst.setMatrixAt(i, armMatrices[i]);
     root.add(aInst);
 
-    const bInst = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(0.45, 0.16, 0.24),
-      lampBulbMat,
-      bulbMatrices.length
-    );
-    for (let i = 0; i < bulbMatrices.length; i++) bInst.setMatrixAt(i, bulbMatrices[i]);
-    root.add(bInst);
+    if (hoodMatrices.length > 0) {
+      const hInst = new THREE.InstancedMesh(
+        new THREE.BoxGeometry(0.64, 0.14, 0.28),
+        poleMat,
+        hoodMatrices.length
+      );
+      for (let i = 0; i < hoodMatrices.length; i++) hInst.setMatrixAt(i, hoodMatrices[i]);
+      root.add(hInst);
+    }
+
+    if (bulbMatrices.length > 0) {
+      const bInst = new THREE.InstancedMesh(
+        new THREE.BoxGeometry(0.48, 0.075, 0.22),
+        lampBulbMat,
+        bulbMatrices.length
+      );
+      for (let i = 0; i < bulbMatrices.length; i++) bInst.setMatrixAt(i, bulbMatrices[i]);
+      root.add(bInst);
+    }
   }
 
   if (tangledPts.length > 0) {
@@ -917,11 +989,20 @@ function buildMainBridge(
         );
       }
 
-      // Bridge warm sodium lamps every 2 bays
+      // Bridge warm sodium lamps every 2 bays — mounted via steel bracket + diagonal brace directly onto truss post
       if (i % 2 === 1) {
         for (const sz of [-1, 1] as const) {
-          const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.2, 0.32), lampBulbMat);
-          bulb.position.set(nodesBotL[i].x, nodesBotL[i].y + 6.4, sz * (deckHalfW - 0.8));
+          const lx = nodesBotL[i].x;
+          const ly = nodesBotL[i].y + 6.4;
+          const lz = sz * (deckHalfW - 0.85);
+          const postZ = sz * deckHalfW;
+          struts.add(new THREE.Vector3(lx, ly + 0.1, postZ), new THREE.Vector3(lx, ly + 0.1, lz), 0.11);
+          struts.add(new THREE.Vector3(lx, ly + 0.58, postZ), new THREE.Vector3(lx, ly + 0.1, sz * (deckHalfW - 0.6)), 0.075);
+          const hood = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.12, 0.42), steelMat);
+          hood.position.set(lx, ly + 0.09, lz);
+          root.add(hood);
+          const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.09, 0.3), lampBulbMat);
+          bulb.position.set(lx, ly - 0.01, lz);
           root.add(bulb);
         }
       }
@@ -1262,12 +1343,22 @@ function buildSecondaryBridge(
     g.add(cableCollector.build(cableMat, false));
   }
 
-  // Warm deck lamps along both sides
+  // Warm deck lamps along both sides — each globe mounted atop a steel post anchored to the bridge curb
+  const postGeo = new THREE.CylinderGeometry(0.08, 0.13, 6.25, 6);
+  const collarGeo = new THREE.CylinderGeometry(0.18, 0.11, 0.22, 6);
+  const globeGeo = new THREE.SphereGeometry(0.26, 8, 6);
   for (let x = -bridgeHalfLen + 14; x <= bridgeHalfLen - 14; x += 28) {
     const y = getMainBridgeElevation(x);
     for (const sz of [-1, 1] as const) {
-      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.26, 6, 6), lampBulbMat);
-      bulb.position.set(x, y + 6.4, sz * (deckHalfW + 0.4));
+      const lz = sz * (deckHalfW + 0.4);
+      const post = new THREE.Mesh(postGeo, steelMat);
+      post.position.set(x, y + 3.08, lz);
+      g.add(post);
+      const collar = new THREE.Mesh(collarGeo, steelMat);
+      collar.position.set(x, y + 6.22, lz);
+      g.add(collar);
+      const bulb = new THREE.Mesh(globeGeo, lampBulbMat);
+      bulb.position.set(x, y + 6.48, lz);
       g.add(bulb);
     }
   }
@@ -1564,6 +1655,66 @@ function buildParkedDepotTram(
  * dispatcher booth, exit rails, Y-turnout & merge frog plates.
  * Local origin is at the rear wall (s = 0); local -Z points straight out of the exit portal!
  */
+/** Dedicated seamless weathered red-brick texture for tram depot halls (no house windows/shutters/signs!) */
+function makeDepotBrickTexture(aniso = 4): THREE.CanvasTexture {
+  const S = 512;
+  const c = document.createElement('canvas');
+  c.width = S;
+  c.height = S;
+  const ctx = c.getContext('2d')!;
+  // Warm weathered lime mortar base
+  ctx.fillStyle = '#8b8072';
+  ctx.fillRect(0, 0, S, S);
+  const rows = 24;
+  const cols = 10;
+  const rh = S / rows;
+  const cw = S / cols;
+  let seed = 1889;
+  const rnd = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  for (let r = 0; r < rows; r++) {
+    const off = (r % 2) * (cw * 0.5);
+    for (let col = 0; col < cols; col++) {
+      const shade = rnd();
+      const rr = Math.floor(118 + shade * 46 - (rnd() < 0.14 ? 26 : 0));
+      const gg = Math.floor(52 + shade * 24 - (rnd() < 0.14 ? 14 : 0));
+      const bb = Math.floor(40 + shade * 18 - (rnd() < 0.14 ? 10 : 0));
+      ctx.fillStyle = `rgb(${rr},${gg},${bb})`;
+      const x = col * cw + off;
+      const y = r * rh;
+      // Draw wrapped across horizontal seam for seamless RepeatWrapping
+      for (const ox of [-S, 0, S]) {
+        if (x + ox + cw < 0 || x + ox > S) continue;
+        ctx.fillRect(x + ox + 1.5, y + 1.5, cw - 3, rh - 3);
+      }
+    }
+  }
+  // Subtle uniform industrial soot & weathering patina (wrapped seamlessly)
+  for (let i = 0; i < 40; i++) {
+    const px = rnd() * S;
+    const py = rnd() * S;
+    const rx = 18 + rnd() * 54;
+    const ry = 14 + rnd() * 44;
+    ctx.fillStyle = rnd() < 0.65 ? 'rgba(34,26,22,0.12)' : 'rgba(176,162,140,0.08)';
+    for (const ox of [-S, 0, S]) {
+      for (const oy of [-S, 0, S]) {
+        if (px + ox + rx < 0 || px + ox - rx > S || py + oy + ry < 0 || py + oy - ry > S) continue;
+        ctx.beginPath();
+        ctx.ellipse(px + ox, py + oy, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = THREE.RepeatWrapping;
+  t.wrapT = THREE.RepeatWrapping;
+  t.anisotropy = aniso;
+  return t;
+}
+
 function buildDrivableDepot(
   root: THREE.Group,
   depot: DepotDef,
@@ -1572,7 +1723,9 @@ function buildDrivableDepot(
   extraTextures: THREE.Texture[],
   lampBulbMat: THREE.MeshBasicMaterial,
   dynRoots: THREE.Object3D[],
-  depotObstacles: WorldObstacle[]
+  depotObstacles: WorldObstacle[],
+  depotBrickTex: THREE.CanvasTexture,
+  isPoleClear?: (px: number, pz: number, ownEid: string) => boolean
 ): DepotGateVisual {
   const g = new THREE.Group();
   g.position.set(depot.originX, 0, depot.originZ);
@@ -1588,8 +1741,8 @@ function buildDrivableDepot(
   const stallXs = [-7.6, 0, 7.6];
 
   const brickMat = new THREE.MeshStandardMaterial({
-    map: tex.facades[4].map,
-    color: '#b89680',
+    map: depotBrickTex,
+    color: '#d8c2b6',
     roughness: 0.9,
   });
   const brickInnerMat = new THREE.MeshStandardMaterial({
@@ -1948,6 +2101,9 @@ function buildDrivableDepot(
     g.add(fence);
   }
 
+  // Uniform real-world brick scale across 42 m hall walls, pilasters, lintels, booth & fences
+  applyCarMetricUVs(g, [{ mats: new Set<THREE.Material>([brickMat]), tileU: 3.6, tileV: 2.6 }]);
+
   root.add(g);
 
   // 9. Actual drivable rails, overhead contact wire, yard fork frog & main-line merge frogs!
@@ -1979,9 +2135,11 @@ function buildDrivableDepot(
       3.4,
       lampBulbMat,
       false,
-      (sm) => {
+      (sm, px, pz) => {
         const globalS = ei === 0 ? sm.s : sm.s + ex.forkS;
-        return globalS < depot.gateS + 8 || globalS > ex.track.totalLength - 10;
+        if (globalS < depot.gateS + 8 || globalS > ex.track.totalLength - 10 || (ei > 0 && sm.s < 10)) return true;
+        if (isPoleClear && !isPoleClear(px, pz, ex.id)) return true;
+        return false;
       },
       false
     );
@@ -3753,6 +3911,8 @@ export async function buildSharedWorldAsync(
         roughness: 0.88,
       })
   );
+  // Keep strictly the textured building facade materials for procedural blocks (facadeMats also tracks window-glow mats)
+  const cityFacadeMats = [...facadeMats];
   const warehouseMat = new THREE.MeshStandardMaterial({
     map: tex.warehouseFacade.map,
     roughness: 0.88,
@@ -3824,6 +3984,32 @@ export async function buildSharedWorldAsync(
   weedGeo.translate(0, 0.2, 0);
   const weedMats: THREE.Matrix4[] = [];
   const puddleMats: THREE.Matrix4[] = [];
+  const stopEdgeInfo = new Map<string, { isLoop: boolean; isSpine: boolean; isSingle: boolean; allowCars: boolean }>();
+  if (network) {
+    for (const e of network.edgeList) {
+      for (const st of e.stops) {
+        stopEdgeInfo.set(st.id, {
+          isLoop: e.isLoop,
+          isSpine: e.isSpine,
+          isSingle: e.isSingleTrack,
+          allowCars: e.allowCars,
+        });
+      }
+    }
+  }
+  const allStopWorldPts: { x: number; z: number }[] = [];
+  const seenStopIds = new Set<string>();
+  for (const b of routeList) {
+    for (const st of b.spec.stops) {
+      if (seenStopIds.has(st.id)) continue;
+      seenStopIds.add(st.id);
+      const p = b.mainTrack.sample(st.s ?? 0).basePos;
+      allStopWorldPts.push({ x: p.x, z: p.z });
+    }
+  }
+  const isNearAnyStop = (x: number, z: number, r = 10.5): boolean =>
+    allStopWorldPts.some((p) => Math.hypot(x - p.x, z - p.z) < r);
+
   const bollardMats: THREE.Matrix4[] = [];
   const binMats: THREE.Matrix4[] = [];
   const limitTexCache = new Map<number, THREE.CanvasTexture>();
@@ -3905,32 +4091,75 @@ export async function buildSharedWorldAsync(
   }
 
   // Pre-collect coarse rail positions across all edges so poles never block adjacent tracks or turnouts
-  const allRailPts: { x: number; z: number; eid: string }[] = [];
+  const RAIL_CELL = 10;
+  const railGrid = new Map<number, { x: number; z: number; eid: string }[]>();
+  const addRailPt = (x: number, z: number, eid: string) => {
+    const cx = Math.floor(x / RAIL_CELL);
+    const cz = Math.floor(z / RAIL_CELL);
+    const key = ((cx + 32768) << 16) | ((cz + 32768) & 0xffff);
+    let bucket = railGrid.get(key);
+    if (!bucket) {
+      bucket = [];
+      railGrid.set(key, bucket);
+    }
+    bucket.push({ x, z, eid });
+  };
   if (network) {
     for (const e of network.edgeList) {
-      for (let i = 0; i < e.spline.count; i += 6) {
+      const cnt = e.spline.count;
+      for (let i = 0; i < cnt; i += 2) {
         const p = e.spline.samples[i].basePos;
-        allRailPts.push({ x: p.x, z: p.z, eid: e.id });
+        addRailPt(p.x, p.z, e.id);
+      }
+      if (cnt > 0) {
+        const p = e.spline.samples[cnt - 1].basePos;
+        addRailPt(p.x, p.z, e.id);
       }
     }
     for (const d of network.depots) {
       for (const ex of d.exits) {
-        for (let i = 0; i < ex.track.count; i += 4) {
+        const cnt = ex.track.count;
+        for (let i = 0; i < cnt; i += 2) {
           const p = ex.track.samples[i].basePos;
-          allRailPts.push({ x: p.x, z: p.z, eid: ex.id });
+          addRailPt(p.x, p.z, ex.id);
+        }
+        if (cnt > 0) {
+          const p = ex.track.samples[cnt - 1].basePos;
+          addRailPt(p.x, p.z, ex.id);
         }
       }
     }
   }
   const isPoleClearOfOtherTracks = (px: number, pz: number, ownEid: string): boolean => {
-    if (network?.isInsideHub(px, pz, 1.5)) return false;
-    const minD2 = 4.6 * 4.6;
-    for (let i = 0; i < allRailPts.length; i++) {
-      const rp = allRailPts[i];
-      if (rp.eid === ownEid) continue;
-      const dx = px - rp.x;
-      const dz = pz - rp.z;
-      if (dx * dx + dz * dz < minD2) return false;
+    if (network?.isInsideHub(px, pz, 2.5)) return false;
+    const isDepotOwn = ownEid.startsWith('depot_');
+    if (!isDepotOwn && network?.isInsideDepot(px, pz, 2.5)) return false;
+    // Keep depot-exit poles out of the main avenue / canal-corridor twin-track roadway envelope
+    if (isDepotOwn && Math.abs(pz) < 11.2 && Math.abs(px) < 1100) return false;
+    if (isDepotOwn && Math.abs(px - CANAL_BRIDGE.centerX) < 10.5 && pz < -80 && pz > -620) return false;
+    const cx = Math.floor(px / RAIL_CELL);
+    const cz = Math.floor(pz / RAIL_CELL);
+    const ownMinD2 = 2.85 * 2.85;
+    const otherMinD2 = 5.0 * 5.0;
+    const depotPairMinD2 = 3.25 * 3.25;
+    for (let dxC = -1; dxC <= 1; dxC++) {
+      for (let dzC = -1; dzC <= 1; dzC++) {
+        const bucket = railGrid.get(((cx + dxC + 32768) << 16) | ((cz + dzC + 32768) & 0xffff));
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          const rp = bucket[i];
+          const dx = px - rp.x;
+          const dz = pz - rp.z;
+          const d2 = dx * dx + dz * dz;
+          if (rp.eid === ownEid) {
+            if (d2 < ownMinD2) return false;
+          } else if (isDepotOwn && rp.eid.startsWith('depot_')) {
+            if (d2 < depotPairMinD2) return false;
+          } else if (d2 < otherMinD2) {
+            return false;
+          }
+        }
+      }
     }
     return true;
   };
@@ -4027,7 +4256,7 @@ export async function buildSharedWorldAsync(
   // Raised cracked sidewalks along right outer curb (ONLY on street-running sections — skipped on road-free grass/park/forest!)
   const notBridge = (s: TrackSample) =>
     notInHub(s) && s.surface !== 'bridge' && s.surface !== 'canal_bridge' && s.surface !== 'viaduct';
-  const hasStreetRoad = (s: TrackSample) => notBridge(s) && s.surface !== 'grass';
+  const hasStreetRoad = (s: TrackSample) => notBridge(s) && s.surface !== 'grass' && s.zone !== 'alley';
   const hasSidewalkR = (s: TrackSample) =>
     hasStreetRoad(s) && !network?.isNearDepotDriveway(s.basePos.x, s.basePos.z);
   const swInnerR = isSpine ? 7.2 : 6.8;
@@ -4199,7 +4428,8 @@ export async function buildSharedWorldAsync(
     ) {
       continue;
     }
-    if (!isSingle && smp.surface !== 'grass' && rng() < 0.55) {
+    const nearStop = isNearAnyStop(smp.basePos.x, smp.basePos.z, 10.5);
+    if (!nearStop && !isSingle && smp.surface !== 'grass' && rng() < 0.55) {
       dummy.position.set(
         smp.basePos.x + smp.right.x * 8.15,
         smp.basePos.y + 0.48,
@@ -4210,7 +4440,7 @@ export async function buildSharedWorldAsync(
       dummy.updateMatrix();
       bollardMats.push(dummy.matrix.clone());
     }
-    if (!isSingle && smp.surface !== 'grass' && rng() < 0.24 && smp.zone !== 'maidan' && smp.zone !== 'forest') {
+    if (!nearStop && !isSingle && smp.surface !== 'grass' && rng() < 0.24 && smp.zone !== 'maidan' && smp.zone !== 'forest') {
       dummy.position.set(
         smp.basePos.x + smp.right.x * 10.35,
         smp.basePos.y + 0.52,
@@ -4257,12 +4487,12 @@ export async function buildSharedWorldAsync(
   // 5. Overhead catenary wires, crooked poles & tangled Karnapur cables (skipping hubs & other tracks!)
   // Road-free dedicated grass sections hug poles closely at 3.3 m; street-running keeps poles on curb at 7.2 m!
   const poleOff: number | ((s: TrackSample) => number) = isSingle
-    ? 3.1
+    ? 3.45
     : isLoop
-      ? 3.4
+      ? 3.45
       : isSpine
         ? 7.6
-        : (s) => (s.surface === 'grass' ? 3.3 : 7.2);
+        : (s) => (s.surface === 'grass' ? 3.45 : 7.2);
   buildCatenary(
     root,
     mainTrack,
@@ -4271,11 +4501,8 @@ export async function buildSharedWorldAsync(
     poleOff,
     lampBulbMat,
     !isSingle && !isLoop,
-    (s) => {
+    (s, px, pz) => {
       if (s.surface === 'bridge' || s.surface === 'canal_bridge' || s.zone === 'alley') return true;
-      const po = typeof poleOff === 'function' ? poleOff(s) : poleOff;
-      const px = s.basePos.x + s.right.x * po;
-      const pz = s.basePos.z + s.right.z * po;
       return !isPoleClearOfOtherTracks(px, pz, item.id);
     },
     isSingle
@@ -4289,7 +4516,7 @@ export async function buildSharedWorldAsync(
       7.9,
       lampBulbMat,
       false,
-      (s) => s.surface === 'canal_bridge',
+      (s, px, pz) => s.surface === 'canal_bridge' || s.zone === 'alley' || !isPoleClearOfOtherTracks(px, pz, `${item.id}_onc`),
       false
     );
   }
@@ -4345,23 +4572,33 @@ export async function buildSharedWorldAsync(
   const depotObstacles: WorldObstacle[] = [];
   const depotGates: DepotGateVisual[] = [];
   if (network) {
+    const depotBrickTex = makeDepotBrickTexture(tex.masonry.anisotropy || 4);
+    extraTextures.push(depotBrickTex);
     for (const d of network.depots) {
       depotGates.push(
-        buildDrivableDepot(root, d, tex, rng, extraTextures, lampBulbMat, depotDynRoots, depotObstacles)
+        buildDrivableDepot(root, d, tex, rng, extraTextures, lampBulbMat, depotDynRoots, depotObstacles, depotBrickTex, isPoleClearOfOtherTracks)
       );
     }
   }
 
   // Route 1: Rajbagh Park green lawn & Route 22: Botanical Garden lawn
-  const parkLawnMat = new THREE.MeshStandardMaterial({ map: tex.grass.map, color: '#6b784c', roughness: 0.96 });
-  for (const [lw, ld, lx, lz] of [
+  const PARK_LAWNS: readonly [number, number, number, number][] = [
     [520, 480, -760, -440],
     [520, 480, 760, 440],
     [560, 220, -780, -910],
     [560, 220, -780, 910],
     [460, 320, 780, -910],
     [460, 320, 780, 910],
-  ]) {
+  ];
+  const isInsideParkLawn = (x: number, z: number, pad = 0): boolean => {
+    for (let i = 0; i < PARK_LAWNS.length; i++) {
+      const [lw, ld, lx, lz] = PARK_LAWNS[i];
+      if (Math.abs(x - lx) <= lw * 0.5 + pad && Math.abs(z - lz) <= ld * 0.5 + pad) return true;
+    }
+    return false;
+  };
+  const parkLawnMat = new THREE.MeshStandardMaterial({ map: tex.grass.map, color: '#6b784c', roughness: 0.96 });
+  for (const [lw, ld, lx, lz] of PARK_LAWNS) {
     const m = new THREE.Mesh(new THREE.PlaneGeometry(lw, ld), parkLawnMat);
     m.rotation.x = -Math.PI * 0.5;
     m.position.set(lx, -0.145, lz);
@@ -4417,6 +4654,14 @@ export async function buildSharedWorldAsync(
         guardPts.push({ x: p.x, z: p.z });
       }
     }
+    for (const d of network.depots) {
+      for (const ex of d.exits) {
+        for (let i = 0; i < ex.track.count; i += 4) {
+          const p = ex.track.samples[i].basePos;
+          guardPts.push({ x: p.x, z: p.z });
+        }
+      }
+    }
   } else {
     for (const bundle of routeList) {
       for (let i = 0; i < bundle.mainTrack.count; i += 6) {
@@ -4437,35 +4682,66 @@ export async function buildSharedWorldAsync(
       }
     }
   }
-  const isClear = (x: number, z: number, minDist: number): boolean => {
-    if (network?.isInsideHub(x, z, Math.max(4, minDist * 0.6))) return false;
-    // Keep clear of the western forest-split Y-switch apron & new outer district landmarks
-    if (x > -1210 && x < -1148 && Math.abs(z) < 38) return false;
-    if (Math.hypot(x - -780, z - -920) < 34) return false;
-    if (Math.hypot(x - 1180, z - -940) < 22) return false;
-    if (Math.hypot(x - 1122, z - 896) < 62) return false;
+  const GUARD_CELL = 40;
+  const gCellKey = (cx: number, cz: number) => cx * 100003 + cz;
+  const guardGrid = new Map<number, { x: number; z: number }[]>();
+  for (let i = 0; i < guardPts.length; i++) {
+    const pt = guardPts[i];
+    const key = gCellKey(Math.floor(pt.x / GUARD_CELL), Math.floor(pt.z / GUARD_CELL));
+    let bucket = guardGrid.get(key);
+    if (!bucket) {
+      bucket = [];
+      guardGrid.set(key, bucket);
+    }
+    bucket.push(pt);
+  }
+  const isNearGuard = (x: number, z: number, minDist: number): boolean => {
     const d2 = minDist * minDist;
-    for (let i = 0; i < guardPts.length; i++) {
-      const dx = x - guardPts[i].x;
-      const dz = z - guardPts[i].z;
-      if (dx * dx + dz * dz < d2) return false;
+    const cx0 = Math.floor(x / GUARD_CELL);
+    const cz0 = Math.floor(z / GUARD_CELL);
+    const rc = Math.ceil(minDist / GUARD_CELL);
+    for (let cx = cx0 - rc; cx <= cx0 + rc; cx++) {
+      for (let cz = cz0 - rc; cz <= cz0 + rc; cz++) {
+        const bucket = guardGrid.get(gCellKey(cx, cz));
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          const dx = x - bucket[i].x;
+          const dz = z - bucket[i].z;
+          if (dx * dx + dz * dz < d2) return true;
+        }
+      }
     }
-    if (Math.abs(x) < MAIN_BRIDGE.riverHalfWidth + 18) return false;
-    if (x > CANAL_BRIDGE.canalStartX - 10 && Math.abs(z - CANAL_BRIDGE.centerZ) < CANAL_BRIDGE.canalHalfWidth + 12) return false;
-    // Keep procedural buildings & trees clear of Вокзал Карнапур & both drivable depot yards / exit tracks
-    if (x > WORLD_LANDMARKS.stationX - 30 && x < WORLD_LANDMARKS.stationX + 36 && Math.abs(z) < 54) return false;
-    if (network?.isInsideDepot(x, z, Math.max(4, minDist * 0.7))) return false;
+    return false;
+  };
+  const isPointBlockedByLandmark = (x: number, z: number, hubPad: number, riverPad = 18): boolean => {
+    if (network?.isInsideHub(x, z, hubPad)) return true;
+    // Keep clear of the western forest-split Y-switch apron & outer district landmarks
+    if (x > -1210 && x < -1148 && Math.abs(z) < 38) return true;
+    if (Math.hypot(x - -780, z - -920) < 34) return true;
+    if (Math.hypot(x - 1180, z - -940) < 22) return true;
+    if (Math.hypot(x - 1122, z - 896) < 62) return true;
+    if (Math.abs(x) < MAIN_BRIDGE.riverHalfWidth + riverPad) return true;
+    if (x > CANAL_BRIDGE.canalStartX - 10 && Math.abs(z - CANAL_BRIDGE.centerZ) < CANAL_BRIDGE.canalHalfWidth + 12) return true;
+    // Keep procedural buildings & trees clear of Вокзал Карнапур & all drivable depot yards / exit tracks
+    if (x > WORLD_LANDMARKS.stationX - 30 && x < WORLD_LANDMARKS.stationX + 36 && Math.abs(z) < 54) return true;
+    if (network?.isInsideDepot(x, z, Math.max(4, hubPad))) return true;
     // Keep clear of 4-lane М-4 highway, gas station «Восточная», and д. Луговая central pond
-    if (x > HIGHWAY_CORRIDOR.xStart - 30 && x < HIGHWAY_CORRIDOR.xEnd + 30 && Math.abs(z - HIGHWAY_CORRIDOR.zCenter) < HIGHWAY_CORRIDOR.halfWidth + 8) return false;
-    if (Math.hypot(x - 1520, z - 1344) < 30) return false;
-    if (Math.hypot(x - VILLAGE_CENTER.pondX, z - VILLAGE_CENTER.pondZ) < VILLAGE_CENTER.pondR + 10) return false;
+    if (x > HIGHWAY_CORRIDOR.xStart - 30 && x < HIGHWAY_CORRIDOR.xEnd + 30 && Math.abs(z - HIGHWAY_CORRIDOR.zCenter) < HIGHWAY_CORRIDOR.halfWidth + 8) return true;
+    if (Math.hypot(x - 1520, z - 1344) < 30) return true;
+    if (Math.hypot(x - VILLAGE_CENTER.pondX, z - VILLAGE_CENTER.pondZ) < VILLAGE_CENTER.pondR + 10) return true;
     // Reserve narrow market alley (route №9) & 4 layover turnaround loops from random large buildings
-    if (x > -1065 && x < -495 && z > -480 && z < -250) return false;
+    if (x > -1065 && x < -495 && z > -480 && z < -250) return true;
     for (const [lx, lz] of [[-560, -780], [560, -780], [-560, 780], [560, 780]]) {
-      if (Math.hypot(x - lx, z - lz) < 46) return false;
+      if (Math.hypot(x - lx, z - lz) < 46) return true;
     }
+    return false;
+  };
+  const isClear = (x: number, z: number, minDist: number): boolean => {
+    if (isPointBlockedByLandmark(x, z, Math.max(4, minDist * 0.6), 18)) return false;
+    if (isNearGuard(x, z, minDist)) return false;
     return true;
   };
+
 
   // 7b. Lush Single-Track Pine Forest District for Route 12 ("Озеро Сосновое", pines, birches, passing siding!)
   onProgress?.(0.6, 'Высаживаем Сосновый лес (маршрут №12)…');
@@ -4483,25 +4759,156 @@ export async function buildSharedWorldAsync(
     (c) => new THREE.MeshStandardMaterial({ color: c, map: tex.corrugatedTin, roughness: 0.9, side: THREE.DoubleSide })
   );
 
-  const placedBuildings: { x: number; z: number; r: number }[] = [];
-  const canPlaceBldg = (x: number, z: number, w: number, d: number, trackMin: number): boolean => {
-    const r = Math.hypot(w, d) * 0.44;
-    if (!isClear(x, z, trackMin + Math.min(w, d) * 0.45)) return false;
-    for (const b of placedBuildings) {
-      if (Math.hypot(x - b.x, z - b.z) < r + b.r - 1.2) return false;
+  interface PlacedBldg {
+    x: number;
+    z: number;
+    hx: number;
+    hz: number;
+    r: number;
+  }
+  const placedBuildings: PlacedBldg[] = [];
+  const BLDG_CELL = 40;
+  const bldgGrid = new Map<number, PlacedBldg[]>();
+  const registerBuilding = (x: number, z: number, w: number, d: number, rotY: number) => {
+    const c = Math.abs(Math.cos(rotY));
+    const s = Math.abs(Math.sin(rotY));
+    const hx = w * 0.5 * c + d * 0.5 * s;
+    const hz = w * 0.5 * s + d * 0.5 * c;
+    const entry: PlacedBldg = { x, z, hx, hz, r: Math.hypot(w, d) * 0.44 };
+    placedBuildings.push(entry);
+    const key = gCellKey(Math.floor(x / BLDG_CELL), Math.floor(z / BLDG_CELL));
+    let bucket = bldgGrid.get(key);
+    if (!bucket) {
+      bucket = [];
+      bldgGrid.set(key, bucket);
     }
-    // Keep clear of Karnapur Station, hub plazas, forest district, dock yard & both depots
-    if (x < -1142) return false;
-    if (x > 1120 && Math.abs(z) < 62) return false;
-    if (network?.isInsideDepot(x, z, 8)) return false;
-    if (x > 130 && x < 230 && z > -630 && z < -140) return false; // NE Port dock crane yard
+    bucket.push(entry);
+  };
+  const overlapsBuilding = (x: number, z: number, w: number, d: number, rotY: number, gap = 0.25): boolean => {
+    const c = Math.abs(Math.cos(rotY));
+    const s = Math.abs(Math.sin(rotY));
+    const hx = w * 0.5 * c + d * 0.5 * s;
+    const hz = w * 0.5 * s + d * 0.5 * c;
+    const cx0 = Math.floor(x / BLDG_CELL);
+    const cz0 = Math.floor(z / BLDG_CELL);
+    for (let cx = cx0 - 1; cx <= cx0 + 1; cx++) {
+      for (let cz = cz0 - 1; cz <= cz0 + 1; cz++) {
+        const bucket = bldgGrid.get(gCellKey(cx, cz));
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          const b = bucket[i];
+          if (Math.abs(x - b.x) < hx + b.hx + gap && Math.abs(z - b.z) < hz + b.hz + gap) return true;
+        }
+      }
+    }
+    return false;
+  };
+  const isFootprintClear = (
+    x: number,
+    z: number,
+    w: number,
+    d: number,
+    rotY: number,
+    trackWallPad: number,
+    hubPad: number,
+    skipParks: boolean,
+    gap = 0.25
+  ): boolean => {
+    if (overlapsBuilding(x, z, w, d, rotY, gap)) return false;
+    const cos = Math.cos(rotY);
+    const sin = Math.sin(rotY);
+    const hx = w * 0.5;
+    const hz = d * 0.5;
+    const offsets: readonly [number, number][] = [
+      [0, 0],
+      [-hx, -hz],
+      [hx, -hz],
+      [-hx, hz],
+      [hx, hz],
+      [0, -hz],
+      [0, hz],
+      [-hx, 0],
+      [hx, 0],
+    ];
+    for (let i = 0; i < offsets.length; i++) {
+      const [lx, lz] = offsets[i];
+      const px = x + lx * cos + lz * sin;
+      const pz = z - lx * sin + lz * cos;
+      if (px < -1140) return false;
+      if (px > 1120 && Math.abs(pz) < 62) return false;
+      if (px > 1405 && pz > 755) return false; // Route 31 wheat fields & д. Луговая
+      if (px > 130 && px < 232 && pz > -635 && pz < -135) return false; // NE Port dock crane yard
+      if (Math.hypot(px - WORLD_LANDMARKS.westPondX, pz) < 38) return false;
+      if (skipParks && isInsideParkLawn(px, pz, 1)) return false;
+      if (isPointBlockedByLandmark(px, pz, hubPad, 16)) return false;
+      if (isNearGuard(px, pz, trackWallPad)) return false;
+    }
     return true;
   };
+  const canPlaceBldg = (x: number, z: number, w: number, d: number, trackMin: number, rotY = 0): boolean => {
+    const trackWallPad = Math.max(11.8, trackMin);
+    return isFootprintClear(x, z, w, d, rotY, trackWallPad, 2.5, false, 0.2);
+  };
 
-  const spawnBuilding = (x: number, z: number, facingAng: number, zone: SurfaceType | string, tight = false) => {
+  const spawnInfillBuilding = (
+    x: number,
+    z: number,
+    w: number,
+    d: number,
+    h: number,
+    facingAng: number,
+    isWarehouse: boolean,
+    castShadow = false
+  ) => {
+    const g = new THREE.Group();
+    g.position.set(x, -0.15, z);
+    g.rotation.y = facingAng;
+    const mat = isWarehouse
+      ? warehouseMat
+      : cityFacadeMats[Math.floor(rng() * cityFacadeMats.length)];
+    // Single-material body so mergeStaticGroup batches entire chunk facades into 1 draw call per texture (top is capped by parapet)
+    const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    body.position.y = h * 0.5;
+    body.castShadow = castShadow;
+    body.receiveShadow = true;
+    g.add(body);
+
+    const para = new THREE.Mesh(new THREE.BoxGeometry(w + 0.5, 0.62, d + 0.5), roofMat);
+    para.position.y = h + 0.24;
+    g.add(para);
+
+    if (!isWarehouse) {
+      if (rng() < 0.5) {
+        const sw = 2.8 + rng() * 2.2;
+        const sd = 2.8 + rng() * 2.4;
+        const sh = 2.0 + rng() * 1.4;
+        const shed = new THREE.Mesh(new THREE.BoxGeometry(sw, sh, sd), mat);
+        shed.position.set((rng() - 0.5) * Math.max(1, w - sw - 2), h + sh * 0.5, (rng() - 0.5) * Math.max(1, d - sd - 2));
+        g.add(shed);
+        const sCap = new THREE.Mesh(new THREE.BoxGeometry(sw + 0.3, 0.25, sd + 0.3), roofMat);
+        sCap.position.set(shed.position.x, h + sh + 0.1, shed.position.z);
+        g.add(sCap);
+      }
+      if (rng() < 0.4) {
+        const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.75, 1.35, 8), tankMat);
+        tank.position.set((rng() - 0.5) * Math.max(1, w - 4), h + 1.15, (rng() - 0.5) * Math.max(1, d - 4));
+        g.add(tank);
+      }
+    }
+
+    chunks.addAt(x, z, g);
+    registerBuilding(x, z, w, d, facingAng);
+  };
+
+  const spawnBuilding = (
+    x: number,
+    z: number,
+    facingAng: number,
+    zone: SurfaceType | string,
+    w: number,
+    d: number
+  ) => {
     const isWarehouse = zone === 'docks';
-    const w = isWarehouse ? 16 + rng() * 14 : (tight ? 8.5 : 10) + rng() * 8.5;
-    const d = isWarehouse ? 14 + rng() * 10 : 10 + rng() * 6.5;
     const h = isWarehouse
       ? 7.5 + rng() * 4.5
       : zone === 'esplanade' || zone === 'colonial'
@@ -4514,11 +4921,9 @@ export async function buildSharedWorldAsync(
 
     const mat = isWarehouse
       ? warehouseMat
-      : facadeMats[Math.floor(rng() * facadeMats.length)];
-    const body = new THREE.Mesh(
-      new THREE.BoxGeometry(w, h, d),
-      [mat, mat, roofMat, roofMat, mat, mat]
-    );
+      : cityFacadeMats[Math.floor(rng() * cityFacadeMats.length)];
+    // Single material lets mergeStaticGroup merge walls cleanly (roof parapet caps the entire top face)
+    const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
     body.position.y = h * 0.5;
     body.castShadow = h > 11;
     body.receiveShadow = true;
@@ -4592,15 +4997,43 @@ export async function buildSharedWorldAsync(
     }
 
     chunks.addAt(x, z, g);
-    placedBuildings.push({ x, z, r: Math.hypot(w, d) * 0.44 });
+    registerBuilding(x, z, w, d, facingAng);
   };
 
-  // Populate buildings along urban routes' track edges (skipping forest route12, cleared against all 6 routes!)
-  onProgress?.(0.68, 'Застраиваем кварталы Карнапура…');
+  // 8a. Close the 4 perimeter corners around every junction hub (eliminates wide empty gaps at intersections!)
+  onProgress?.(0.65, 'Застраиваем кварталы Карнапура…');
+  if (network) {
+    for (const h of network.hubs) {
+      const isDockHub = h.x > 200 && h.z < -200;
+      for (const sx of [-1, 1] as const) {
+        for (const sz of [-1, 1] as const) {
+          const faceX = sx > 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+          const faceZ = sz > 0 ? 0 : Math.PI;
+          const slots: { dx: number; dz: number; w: number; d: number; rot: number; hMin: number; hSpan: number }[] = [
+            { dx: sx * 50.5, dz: sz * 50.5, w: 15.2, d: 15.2, rot: faceZ, hMin: 15, hSpan: 9 },
+            { dx: sx * 49.5, dz: sz * 36.2, w: 12.6, d: 13.4, rot: faceX, hMin: 12, hSpan: 8 },
+            { dx: sx * 36.2, dz: sz * 49.5, w: 12.6, d: 13.4, rot: faceZ, hMin: 12, hSpan: 8 },
+            { dx: sx * 49.5, dz: sz * 23.0, w: 12.6, d: 13.4, rot: faceX, hMin: 11, hSpan: 8 },
+            { dx: sx * 23.0, dz: sz * 49.5, w: 12.6, d: 13.4, rot: faceZ, hMin: 11, hSpan: 8 },
+          ];
+          for (const sl of slots) {
+            const bx = h.x + sl.dx;
+            const bz = h.z + sl.dz;
+            if (isFootprintClear(bx, bz, sl.w, sl.d, sl.rot, 12.4, 1.5, true, 0.1)) {
+              const bh = isDockHub && rng() < 0.35 ? 9 + rng() * 4 : sl.hMin + rng() * sl.hSpan;
+              spawnInfillBuilding(bx, bz, sl.w, sl.d, bh, sl.rot, isDockHub && bh < 13, true);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 8b. Populate detailed streetfront buildings along urban routes' track edges
   for (const bundle of routeList) {
     const { spec: route, mainTrack } = bundle;
     if (route.isSingleTrack) continue;
-    for (let s = 0; s < mainTrack.totalLength; s += 19.5) {
+    for (let s = 0; s < mainTrack.totalLength; s += 16.0) {
       const smp = mainTrack.sample(s);
       if (
         smp.surface === 'bridge' ||
@@ -4614,32 +5047,136 @@ export async function buildSharedWorldAsync(
         continue;
       }
 
+      const isWh = smp.zone === 'docks';
       if (smp.zone !== 'maidan' && smp.zone !== 'promenade' && (smp.surface !== 'viaduct' || Math.abs(smp.basePos.x) > 155)) {
         const tight = smp.zone === 'college' || smp.zone === 'bazaar';
-        const lat = tight ? 16.5 : 18.8;
+        const bw = isWh ? 16 + rng() * 10 : (tight ? 10.5 : 12.2) + rng() * 6.4;
+        const bd = isWh ? 13 + rng() * 5.5 : 10.5 + rng() * 4.5;
+        const pad = tight ? 11.8 : 12.4;
+        const lat = pad + bd * 0.5 + 0.4;
         const bx = smp.basePos.x + smp.right.x * lat;
         const bz = smp.basePos.z + smp.right.z * lat;
         const faceAng = Math.atan2(smp.right.x, smp.right.z);
-        if (canPlaceBldg(bx, bz, 14, 12, tight ? 11.4 : 13.0)) {
-          spawnBuilding(bx, bz, faceAng, smp.zone, tight);
+        if (canPlaceBldg(bx, bz, bw, bd, pad, faceAng)) {
+          spawnBuilding(bx, bz, faceAng, smp.zone, bw, bd);
         }
       }
 
       if (!route.isDogbone && smp.zone !== 'maidan' && smp.zone !== 'canal') {
-        const lat = -22.2;
+        const bw = isWh ? 16 + rng() * 10 : 12.2 + rng() * 6.4;
+        const bd = isWh ? 13 + rng() * 5.5 : 10.5 + rng() * 4.5;
+        const pad = 12.2;
+        const lat = -(pad + bd * 0.5 + 2.6);
         const bx = smp.basePos.x + smp.right.x * lat;
         const bz = smp.basePos.z + smp.right.z * lat;
         const faceAng = Math.atan2(-smp.right.x, -smp.right.z);
-        if (canPlaceBldg(bx, bz, 14, 12, 11.8)) {
-          spawnBuilding(bx, bz, faceAng, smp.zone, false);
+        if (canPlaceBldg(bx, bz, bw, bd, pad, faceAng)) {
+          spawnBuilding(bx, bz, faceAng, smp.zone, bw, bd);
         }
       }
+    }
+  }
+
+  // 8c. Dense interior & outer-belt urban infill blocks so no empty terrain holes show behind streetfronts or hubs!
+  onProgress?.(0.7, 'Заполняем внутренние кварталы и дворы…');
+  await yieldFrame();
+  const groveTrees: { x: number; z: number; s: number }[] = [];
+  const INFILL_STEP = 28;
+  for (let gx = -1120; gx <= 1484; gx += INFILL_STEP) {
+    for (let gz = -1232; gz <= 1232; gz += INFILL_STEP) {
+      // Leave scenic riverbank strip green for trees instead of solid walls
+      if (Math.abs(gx) < 238) continue;
+      if (gx > 1405 && gz > 755) continue;
+      if (isInsideParkLawn(gx, gz, 0)) continue;
+
+      const jx = (rng() - 0.5) * 4.4;
+      const jz = (rng() - 0.5) * 4.4;
+      const bx = gx + jx;
+      const bz = gz + jz;
+
+      // Occasional green courtyard pocket deep inside blocks (never right beside tracks!)
+      if (rng() < 0.11 && !isNearGuard(bx, bz, 56)) {
+        if (isClear(bx, bz, 12) && !overlapsBuilding(bx, bz, 8, 8, 0, 0.5)) {
+          groveTrees.push({ x: bx, z: bz, s: 0.95 + rng() * 0.55 });
+        }
+        continue;
+      }
+
+      const isWarehouse = bx > 235 && bx < 490 && bz < -70 && rng() < 0.65;
+      const isTechpark = bx > 940 && bz > 720 && bx < 1300 && bz < 1030;
+      const isInner = Math.abs(bx) < 1140 && Math.abs(bz) < 980;
+      const rot = Math.floor(rng() * 4) * (Math.PI * 0.5);
+
+      const w = isWarehouse ? 19 + rng() * 6 : 17.5 + rng() * 6.0;
+      const d = isWarehouse ? 17 + rng() * 6 : 16.5 + rng() * 5.8;
+      const h = isWarehouse
+        ? 8.5 + rng() * 4.8
+        : isTechpark
+          ? 16 + rng() * 18
+          : isInner
+            ? 12 + rng() * 16
+            : 9 + rng() * 11;
+
+      if (isFootprintClear(bx, bz, w, d, rot, 13.0, 2.0, true, 0.25)) {
+        spawnInfillBuilding(bx, bz, w, d, h, rot, isWarehouse, false);
+      } else if (isFootprintClear(gx, gz, 14.5, 14.5, rot, 12.6, 2.0, true, 0.2)) {
+        // Compact fallback plugs irregular seams between curved streetfronts and the block grid
+        spawnInfillBuilding(gx, gz, 14.5, 14.5, Math.max(9.5, h * 0.85), rot, isWarehouse, false);
+      }
+    }
+  }
+
+  // 8d. Lush instanced tree groves filling all 6 park lawns, riverbank promenades & the western forest edge
+  for (let gx = -1210; gx <= 1460; gx += 26) {
+    for (let gz = -1190; gz <= 1190; gz += 26) {
+      const tx = gx + (rng() - 0.5) * 14;
+      const tz = gz + (rng() - 0.5) * 14;
+      const inPark = isInsideParkLawn(tx, tz, -4);
+      const onRiverbank = Math.abs(tx) >= 136 && Math.abs(tx) <= 232 && Math.abs(tz) < 1180 && !(tx > 128 && tx < 232 && tz > -640 && tz < -130);
+      const onForestEdge = tx >= -1210 && tx <= -1132 && Math.abs(tz) >= 58;
+      if (!inPark && !onRiverbank && !onForestEdge) continue;
+      if (inPark && rng() < 0.26) continue; // natural sunlit clearings inside parks
+      if (onRiverbank && rng() < 0.34) continue;
+      if (!isClear(tx, tz, 9.8)) continue;
+      if (overlapsBuilding(tx, tz, 7, 7, 0, 0.5)) continue;
+      groveTrees.push({ x: tx, z: tz, s: (inPark ? 0.95 : 0.82) + rng() * 0.65 });
     }
   }
 
   // 9. Tropical Banyan trees (Rajbagh Park, loops & scattered greenery across the city!)
   const trunkMat = new THREE.MeshStandardMaterial({ color: '#453527', map: tex.sleeperWood, roughness: 0.94 });
   const leafMat = new THREE.MeshStandardMaterial({ color: '#39522d', roughness: 0.9 });
+  if (groveTrees.length > 0) {
+    const leafDarkMat = new THREE.MeshStandardMaterial({ color: '#2b4422', roughness: 0.92 });
+    const gTrunkInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.45, 0.92, 4.8, 6), trunkMat, groveTrees.length);
+    const gCrownInst = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(3.8, 0), leafMat, groveTrees.length);
+    const gTopInst = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(2.7, 0), leafDarkMat, groveTrees.length);
+    for (let i = 0; i < groveTrees.length; i++) {
+      const t = groveTrees[i];
+      const ry = rng() * Math.PI * 2;
+      dummy.position.set(t.x, -0.1 + 2.4 * t.s, t.z);
+      dummy.rotation.set(0, ry, 0);
+      dummy.scale.set(t.s, t.s, t.s);
+      dummy.updateMatrix();
+      gTrunkInst.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(t.x, -0.1 + 5.6 * t.s, t.z);
+      dummy.rotation.set(0, ry, 0);
+      dummy.scale.set(1.25 * t.s, 0.72 * t.s, 1.15 * t.s);
+      dummy.updateMatrix();
+      gCrownInst.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(t.x + Math.cos(ry) * 1.4 * t.s, -0.1 + 7.2 * t.s, t.z + Math.sin(ry) * 1.4 * t.s);
+      dummy.rotation.set(0, ry + 1.1, 0);
+      dummy.scale.set(1.12 * t.s, 0.78 * t.s, 1.05 * t.s);
+      dummy.updateMatrix();
+      gTopInst.setMatrixAt(i, dummy.matrix);
+    }
+    gTrunkInst.instanceMatrix.needsUpdate = true;
+    gCrownInst.instanceMatrix.needsUpdate = true;
+    gTopInst.instanceMatrix.needsUpdate = true;
+    root.add(gTrunkInst, gCrownInst, gTopInst);
+  }
 
   for (const bundle of routeList) {
     const { spec: route, mainTrack } = bundle;
@@ -4652,7 +5189,7 @@ export async function buildSharedWorldAsync(
         const lat = isPark ? (rng() < 0.5 ? 8.8 + rng() * 19 : -8.8 - rng() * 19) : 10.6;
         const tx = smp.basePos.x + smp.right.x * lat;
         const tz = smp.basePos.z + smp.right.z * lat;
-        if (isClear(tx, tz, isPark ? 7.8 : 8.8)) {
+        if (isClear(tx, tz, 12.2)) {
           const sc = isPark ? 1.05 + rng() * 0.65 : 0.72 + rng() * 0.35;
           chunks.addAt(tx, tz, buildBanyanTree(tx, tz, sc, rng, trunkMat, leafMat));
         }
@@ -4715,40 +5252,90 @@ export async function buildSharedWorldAsync(
     const m4 = new THREE.Matrix4().makeBasis(smp.right, WORLD_UP, smp.forward.clone().negate());
     g.quaternion.setFromRotationMatrix(m4);
 
-    // Raised boarding island on +X (weathered timber planks in the pine forest, concrete in the city!)
-    const plat = new THREE.Mesh(
-      new THREE.BoxGeometry(1.55, isForestStop ? 0.22 : 0.24, isForestStop ? 13.5 : 15.5),
-      isForestStop ? timberPlatMat : platMat
-    );
-    plat.position.set(2.22, isForestStop ? 0.11 : 0.12, 0);
-    plat.receiveShadow = true;
-    g.add(plat);
+    const eInfo = stopEdgeInfo.get(stop.id);
+    const isLoopStop = Boolean(eInfo?.isLoop);
+    const isSingleStop = Boolean(eInfo?.isSingle);
+    const isSpineStop = Boolean(eInfo?.isSpine);
+    const isStreetRoadStop =
+      !isForestStop &&
+      !isLoopStop &&
+      !isSingleStop &&
+      smp.surface !== 'grass' &&
+      smp.surface !== 'bridge' &&
+      smp.surface !== 'canal_bridge' &&
+      smp.surface !== 'viaduct' &&
+      smp.zone !== 'alley' &&
+      smp.zone !== 'forest' &&
+      smp.zone !== 'highway' &&
+      smp.zone !== 'village' &&
+      (!network || !network.isInsideHub(smp.basePos.x, smp.basePos.z, 2)) &&
+      (!network || !network.isNearDepotDriveway(smp.basePos.x, smp.basePos.z));
 
-    const edge = new THREE.Mesh(
-      new THREE.BoxGeometry(0.14, 0.25, isForestStop ? 13.5 : 15.5),
-      isForestStop ? mossyRoofMat : stripeYellow
-    );
-    edge.position.set(1.52, 0.125, 0);
-    g.add(edge);
+    const swInner = isSpineStop ? 7.2 : 6.8;
+    const isTightZone = smp.zone === 'college' || smp.zone === 'bazaar';
+    const baseY = isStreetRoadStop ? 0.14 : isForestStop ? 0.22 : 0.24;
+    const shelterX = isStreetRoadStop ? swInner + (isTightZone ? 1.82 : 2.08) : 2.58;
+    const postX = shelterX + 0.26;
+    const flagX = isStreetRoadStop ? swInner + 0.92 : 2.65;
 
-    // Rusted corrugated-tin waiting shelter (kept past x = 2.05 so trams NEVER clip it!)
+    if (isStreetRoadStop) {
+      // Flat painted zebra crosswalks & yellow boarding stripe connecting sidewalk to tram rails (clear roadway!)
+      const zebraPaint = new THREE.MeshBasicMaterial({ color: '#e6e0cf', transparent: true, opacity: 0.72, depthWrite: false });
+      const crossW = swInner - 1.85;
+      const crossMidX = 1.7 + crossW * 0.5;
+      for (const zCenter of [-4.8, 4.8]) {
+        for (let zi = -1; zi <= 1; zi++) {
+          const bar = new THREE.Mesh(new THREE.PlaneGeometry(crossW, 0.52), zebraPaint);
+          bar.rotation.x = -Math.PI * 0.5;
+          bar.position.set(crossMidX, -0.052, zCenter + zi * 0.98);
+          g.add(bar);
+        }
+      }
+      // Dashed yellow curb & rail-side waiting strip
+      const railPaint = new THREE.MeshBasicMaterial({ color: '#e3b33d', transparent: true, opacity: 0.78, depthWrite: false });
+      const rStrip = new THREE.Mesh(new THREE.PlaneGeometry(0.18, 13.8), railPaint);
+      rStrip.rotation.x = -Math.PI * 0.5;
+      rStrip.position.set(1.52, -0.05, 0);
+      g.add(rStrip);
+      const curbStripe = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.16, 14.5), stripeYellow);
+      curbStripe.position.set(swInner + 0.09, 0.075, 0);
+      g.add(curbStripe);
+    } else {
+      // Dedicated right-of-way / loop / alley / forest / village raised boarding island right beside the rail
+      const plat = new THREE.Mesh(
+        new THREE.BoxGeometry(1.55, isForestStop ? 0.22 : 0.24, isForestStop ? 13.5 : 15.5),
+        isForestStop ? timberPlatMat : platMat
+      );
+      plat.position.set(2.22, isForestStop ? 0.11 : 0.12, 0);
+      plat.receiveShadow = true;
+      g.add(plat);
+
+      const edge = new THREE.Mesh(
+        new THREE.BoxGeometry(0.14, 0.25, isForestStop ? 13.5 : 15.5),
+        isForestStop ? mossyRoofMat : stripeYellow
+      );
+      edge.position.set(1.52, 0.125, 0);
+      g.add(edge);
+    }
+
+    // Corrugated-tin waiting shelter (on sidewalk for street stops; beside rail on dedicated corridors)
     for (const pz of [-2.8, 2.8]) {
       const post = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 2.65, 6), ironMat);
-      post.position.set(2.72, 1.45, pz);
+      post.position.set(postX, baseY + 1.32, pz);
       g.add(post);
     }
     const canopy = new THREE.Mesh(
-      new THREE.BoxGeometry(1.15, 0.1, isForestStop ? 5.2 : 6.4),
+      new THREE.BoxGeometry(1.12, 0.1, isForestStop ? 5.2 : 6.4),
       isForestStop ? mossyRoofMat : tinRoofMat
     );
-    canopy.position.set(2.58, 2.82, 0);
+    canopy.position.set(shelterX, baseY + 2.68, 0);
     canopy.rotation.z = -0.14;
     canopy.castShadow = true;
     g.add(canopy);
 
     // Wooden waiting bench
     const bench = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.42, 4.2), trunkMat);
-    bench.position.set(2.56, 0.45, 0);
+    bench.position.set(shelterX + 0.08, baseY + 0.22, 0);
     g.add(bench);
 
     // Enamel/painted wooden stop-name signboard showing ALL routes serving this shared stop!
@@ -4764,13 +5351,13 @@ export async function buildSharedWorldAsync(
     extraTextures.push(signTex);
     const signMat = new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.72, side: THREE.DoubleSide });
     const signBoard = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 0.9), signMat);
-    signBoard.position.set(2.35, 3.32, 0);
+    signBoard.position.set(shelterX - 0.18, baseY + 3.16, 0);
     signBoard.rotation.y = -Math.PI * 0.5;
     g.add(signBoard);
 
-    // Vertical stop-post flag at front of platform so driver spots it from far away!
+    // Vertical stop-post flag at front of stop so driver spots it from far away!
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 3.4, 6), ironMat);
-    pole.position.set(2.65, 1.8, -6.9);
+    pole.position.set(flagX, baseY + 1.7, -6.9);
     g.add(pole);
     const flagTex = makeSignTexture('Т', routeNumsLabel, '#b88322', '#1a1814', '#1a1814', 128, 128);
     extraTextures.push(flagTex);
@@ -4778,7 +5365,7 @@ export async function buildSharedWorldAsync(
       new THREE.BoxGeometry(0.62, 0.62, 0.08),
       new THREE.MeshStandardMaterial({ map: flagTex, roughness: 0.7 })
     );
-    flag.position.set(2.52, 3.35, -6.9);
+    flag.position.set(flagX - 0.14, baseY + 3.22, -6.9);
     g.add(flag);
 
     // Discreet glowing ground stop-zone bar along the right rail edge
@@ -4799,7 +5386,8 @@ export async function buildSharedWorldAsync(
     const pCount = isForestStop ? 2 + Math.floor(rng() * 3) : 3 + Math.min(4, Math.floor(stop.busyness * 0.45));
     for (let k = 0; k < pCount; k++) {
       const pax = buildPassenger(rng);
-      pax.position.set(1.92 + rng() * 0.42, 0.24, -5.0 + rng() * 10.0);
+      const paxX = isStreetRoadStop ? swInner + 0.75 + rng() * 0.85 : 1.92 + rng() * 0.42;
+      pax.position.set(paxX, baseY, -4.6 + rng() * 9.2);
       pax.rotation.y = -Math.PI * 0.5 + (rng() - 0.5) * 0.7;
       g.add(pax);
       // Allow static waiting passengers to batch cleanly inside their chunk (saves ~350 draw calls!)
@@ -4876,21 +5464,20 @@ export async function buildSharedWorldAsync(
   }
   }
 
-  // 12. Distant hazy Karnapur skyline silhouettes & industrial chimneys
+  // 12. Distant hazy Karnapur skyline silhouettes ringing the expanded city perimeter
   const skyBldgMat = new THREE.MeshStandardMaterial({ color: '#6b675d', roughness: 0.96 });
-  const skyCount = 120;
+  const skyCount = 220;
   const skyInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), skyBldgMat, skyCount);
   let si = 0;
-  for (let i = 0; i < skyCount * 3 && si < skyCount; i++) {
-    const ang = rng() * Math.PI * 2;
-    const rad = 540 + rng() * 420;
-    const sx = Math.cos(ang) * rad * 1.15;
-    const sz = Math.sin(ang) * rad * 0.85;
-    if (sx < -570) continue; // keep the western pine forest horizon pristine & natural!
-    if (!isClear(sx, sz, 62)) continue;
-    const w = 18 + rng() * 34;
-    const d = 18 + rng() * 34;
-    const h = 14 + rng() * 44;
+  for (let i = 0; i < skyCount * 6 && si < skyCount; i++) {
+    const sx = -1120 + rng() * 3240;
+    const sz = -1820 + rng() * 3640;
+    if (sx > -1150 && sx < 1515 && sz > -1260 && sz < 1260) continue; // strictly outside built city blocks & parks
+    if (sx > 1360 && sz > 420) continue; // keep route №31 wheat fields, М-4 & д. Луговая open
+    if (!isClear(sx, sz, 56)) continue;
+    const w = 24 + rng() * 38;
+    const d = 24 + rng() * 38;
+    const h = 16 + rng() * 42;
     dummy.position.set(sx, h * 0.5 - 0.5, sz);
     dummy.rotation.set(0, rng() * Math.PI, 0);
     dummy.scale.set(w, h, d);

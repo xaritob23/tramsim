@@ -5,6 +5,7 @@ export type TramId =
   | 'ts02'
   | 'tk01_sme'
   | 'ao88'
+  | 'tk04'
   | 'stk002'
   | 'stk002_dirty'
   | 'sv04';
@@ -58,7 +59,7 @@ export type ZoneType =
 
 export type CollectorType = 'trolley_pole' | 'pantograph' | 'bow';
 
-export type SoundProfile = 'vintage' | 'articulated' | 'sme' | 'ao88' | 'vvvf' | 'service';
+export type SoundProfile = 'vintage' | 'articulated' | 'sme' | 'ao88' | 'tisu' | 'vvvf' | 'service';
 
 export interface TramSpec {
   id: TramId;
@@ -271,6 +272,12 @@ export interface PlayerSimState {
   headlights: boolean;
   /** 0 = выкл, 1 = ближний свет, 2 = дальний свет */
   headlightMode: HeadlightMode;
+  /** True = automatic interior salon lighting based on weather/headlights */
+  salonLightAuto: boolean;
+  /** Manual interior salon brightness 0..1 (used when salonLightAuto is false) */
+  salonLightLevel: number;
+  /** True = warm tungsten tint, false = cool white LED tint */
+  salonLightWarm: boolean;
   wipers: boolean;
   wiperPhase: number;
   /** 0..1 visual pulse when ringing bell */

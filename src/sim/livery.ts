@@ -71,11 +71,13 @@ export const BUILT_IN_LIVERIES: TramLivery[] = [
 
 export function getDefaultLivery(spec: TramSpec): TramLivery {
   const defaultRoof =
-    spec.id === 'stk002' || spec.id === 'stk002_dirty'
-      ? '#474f56'
-      : spec.id === 'sv04'
-        ? '#3f3d38'
-        : '#5a544b';
+    spec.id === 'tk04'
+      ? '#9ca5ae'
+      : spec.id === 'stk002' || spec.id === 'stk002_dirty'
+        ? '#474f56'
+        : spec.id === 'sv04'
+          ? '#3f3d38'
+          : '#5a544b';
   return {
     id: `factory_${spec.id}`,
     name: 'Заводской',
@@ -283,10 +285,19 @@ export function paintDirtOverlay(
         : tone < 0.75
           ? `rgba(92, 74, 52, ${0.16 + rng() * 0.26 * intensity})`
           : `rgba(116, 98, 74, ${0.12 + rng() * 0.2 * intensity})`;
+    const rot = (rng() - 0.5) * 0.8;
     ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.ellipse(bx, by, rx, ry, (rng() - 0.5) * 0.8, 0, Math.PI * 2);
-    ctx.fill();
+    const offsets = [-w, 0, w];
+    const yOffsets = bottomHeavy ? [0] : [-h, 0, h];
+    for (const ox of offsets) {
+      if (bx + ox + rx < 0 || bx + ox - rx > w) continue;
+      for (const oy of yOffsets) {
+        if (by + oy + ry < 0 || by + oy - ry > h) continue;
+        ctx.beginPath();
+        ctx.ellipse(bx + ox, by + oy, rx, ry, rot, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
   }
 
   // 3. Fine sharp mud-splash speckles
@@ -551,6 +562,89 @@ export function applyBodyLiveryUVs(mesh: THREE.Mesh, opts: BodyLiveryUVOpts): vo
     uvArr[i * 2 + 1] = v;
   }
   geo.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
+  mesh.userData.hasMetricUV = true;
+}
+
+export interface MetricUVRule {
+  mats: Set<THREE.Material>;
+  /** Horizontal (or X) meters per texture repeat */
+  tileU: number;
+  /** Vertical (or Z on horizontal surfaces) meters per texture repeat */
+  tileV?: number;
+  /** Optional clamped vertical band mapping in carbody local Y (preserves bottom road-splash band!) */
+  yMin?: number;
+  yMax?: number;
+  vMin?: number;
+  vMax?: number;
+}
+
+/**
+ * Re-projects UVs of every mesh matching a rule into true physical carbody-space meters
+ * so grime, mud, and rust textures NEVER stretch differently across long sidewalls, narrow
+ * pillars, door leaves, end masks, or roof panels. Clones shared geometries before mutating.
+ */
+export function applyCarMetricUVs(root: THREE.Object3D, rules: MetricUVRule[]): void {
+  if (rules.length === 0) return;
+  root.updateMatrixWorld(true);
+  const invRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const mRel = new THREE.Matrix4();
+  const nMat = new THREE.Matrix3();
+  const vp = new THREE.Vector3();
+  const vn = new THREE.Vector3();
+  const seenGeos = new Set<THREE.BufferGeometry>();
+
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh) || obj.userData.hasMetricUV || obj.userData.isLightEffect) return;
+    if (Array.isArray(obj.material)) return;
+    const mat = obj.material;
+    const rule = rules.find((r) => r.mats.has(mat));
+    if (!rule) return;
+
+    let geo = obj.geometry;
+    const pos = geo.getAttribute('position');
+    if (!pos) return;
+    if (seenGeos.has(geo)) {
+      geo = geo.clone();
+      obj.geometry = geo;
+    }
+    seenGeos.add(geo);
+    if (!geo.getAttribute('normal')) geo.computeVertexNormals();
+    const norm = geo.getAttribute('normal');
+
+    mRel.multiplyMatrices(invRoot, obj.matrixWorld);
+    nMat.getNormalMatrix(mRel);
+    const uvArr = new Float32Array(pos.count * 2);
+    const tileU = Math.max(0.1, rule.tileU);
+    const tileV = Math.max(0.1, rule.tileV ?? tileU);
+    const hasYBand = rule.yMin !== undefined && rule.yMax !== undefined;
+    const ySpan = hasYBand ? Math.max(0.05, rule.yMax! - rule.yMin!) : 1;
+    const vMin = rule.vMin ?? 0.002;
+    const vMax = rule.vMax ?? 0.998;
+
+    for (let i = 0; i < pos.count; i++) {
+      vp.fromBufferAttribute(pos, i).applyMatrix4(mRel);
+      vn.fromBufferAttribute(norm, i).applyMatrix3(nMat).normalize();
+      let u: number;
+      let v: number;
+      if (Math.abs(vn.y) > 0.72) {
+        u = vp.x / tileU;
+        v = vp.z / tileV;
+      } else {
+        const isSide = Math.abs(vn.x) >= Math.abs(vn.z) * 0.85;
+        u = (isSide ? (vn.x >= 0 ? vp.z : -vp.z) : vp.x) / tileU;
+        if (hasYBand) {
+          const t = THREE.MathUtils.clamp((vp.y - rule.yMin!) / ySpan, 0, 1);
+          v = THREE.MathUtils.lerp(vMin, vMax, t);
+        } else {
+          v = vp.y / tileV;
+        }
+      }
+      uvArr[i * 2] = u;
+      uvArr[i * 2 + 1] = v;
+    }
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
+    obj.userData.hasMetricUV = true;
+  });
 }
 
 /** Generates a solid-tinted roof or nose texture with optional soot / grime & mud splatter */
@@ -569,13 +663,9 @@ export function buildWeatheredPanelTexture(
 
   if (dirty) {
     if (mode === 'roof') {
-      paintDirtOverlay(ctx, 256, 256, seed, 0.9, false);
-      // Dark carbon/rust soot patch right under pantograph collector
-      const soot = ctx.createRadialGradient(128, 128, 10, 128, 128, 118);
-      soot.addColorStop(0, 'rgba(24, 22, 20, 0.68)');
-      soot.addColorStop(0.55, 'rgba(54, 42, 32, 0.36)');
-      soot.addColorStop(1, 'rgba(54, 42, 32, 0)');
-      ctx.fillStyle = soot;
+      paintDirtOverlay(ctx, 256, 256, seed, 1.05, false);
+      // Uniform subtle carbon-soot wash (no single central disc so RepeatWrapping never looks polka-dotted!)
+      ctx.fillStyle = 'rgba(34, 29, 24, 0.24)';
       ctx.fillRect(0, 0, 256, 256);
     } else if (mode === 'nose') {
       paintDirtOverlay(ctx, 256, 256, seed + 17, 1.25, true);
@@ -593,6 +683,8 @@ export function buildWeatheredPanelTexture(
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = mode === 'nose' ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
   tex.anisotropy = Math.min(8, maxAniso);
   return tex;
 }

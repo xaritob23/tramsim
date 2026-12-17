@@ -77,6 +77,8 @@ export function getBogieOffsets(tramId: TramId): number[] {
       return [2.2, 8.8, 14.4, 21.0];
     case 'ao88':
       return [2.4, 10.0];
+    case 'tk04':
+      return [3.1, 11.5];
     case 'stk002':
     case 'stk002_dirty':
       return [3.5, 12.1];
@@ -217,6 +219,9 @@ export class TramPhysics {
       doorWarningTimer: 0,
       headlights: weather === 'dusk' || weather === 'monsoon' || weather === 'sunset',
       headlightMode: weather === 'dusk' || weather === 'monsoon' || weather === 'sunset' ? 1 : 0,
+      salonLightAuto: true,
+      salonLightLevel: 0.8,
+      salonLightWarm: true,
       wipers: weather === 'monsoon',
       wiperPhase: 0,
       bellPulse: 0,
@@ -517,7 +522,7 @@ export class TramPhysics {
       state.doorWarningTimer = Math.max(0, state.doorWarningTimer - cdt);
     }
     const isStk = spec.id === 'stk002' || spec.id === 'stk002_dirty';
-    const openSpeed = spec.isService ? 0.68 : isStk ? 0.72 : spec.id === 'ao88' ? 0.66 : 0.6;
+    const openSpeed = spec.isService ? 0.68 : isStk ? 0.72 : spec.id === 'tk04' ? 0.7 : spec.id === 'ao88' ? 0.66 : 0.6;
     const closeSpeed = openSpeed * 0.82;
     let maxDoor = 0;
     let anyOpening = false;

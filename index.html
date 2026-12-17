@@ -236,7 +236,7 @@
           <kbd>E</kbd><span>Все двери справа (открыть / закрыть)</span>
           <kbd>6–9</kbd><span>Двери по отдельности (Д1–Д4)</span>
           <kbd>G</kbd><span>Звонок / тифон СВ-04</span>
-          <kbd>L / K</kbd><span>Фары (выкл / ближ. / дальн.) / Дворники</span>
+          <kbd>L / J / K</kbd><span>Фары / Свет в салоне / Дворники</span>
           <kbd>P</kbd><span>Поднять / опустить пантограф (токоприёмник)</span>
           <kbd>Y</kbd><span>Перевести ближайшую стрелку (цикл 2/3 направлений)</span>
           <kbd>C / 1–5</kbd><span>Смена камеры (С в RU раскладке)</span>
@@ -256,7 +256,7 @@
           <button data-cam="0" type="button"><kbd>1</kbd>Кабина</button>
           <button data-cam="1" type="button" title="Камера слежения с улицы (нажмите 2 ещё раз для смены точки)"><kbd>2</kbd>С улицы</button>
           <button data-cam="2" type="button"><kbd>3</kbd>Орбита</button>
-          <button data-cam="3" type="button"><kbd>4</kbd>Тележка</button>
+          <button data-cam="3" type="button" title="Камера в салоне (нажмите 4 ещё раз для смены места/секции)"><kbd>4</kbd>Салон</button>
           <button data-cam="4" id="cam-btn-tower" class="hidden" type="button"><kbd>5</kbd>Вышка</button>
           <button id="cam-btn-free" type="button" title="Свободная камера (F / 0)"><kbd>F</kbd>Своб.</button>
           <button id="cam-btn-cycle" class="cam-cycle-btn" type="button" title="Сменить камеру (C / С)"><kbd>C</kbd>↻</button>
@@ -273,6 +273,22 @@
           <button id="sys-doors" class="sys-btn" type="button"><kbd>E</kbd><span>Двери</span></button>
           <button id="sys-bell" class="sys-btn" type="button"><kbd>G</kbd><span>Звонок</span></button>
           <button id="sys-lights" class="sys-btn" type="button"><kbd>L</kbd><span>Фары</span></button>
+          <div class="salon-pop-wrap">
+            <button id="sys-salon" class="sys-btn" type="button" title="Настройка света в салоне (J / О — быстрое переключение)"><kbd>J</kbd><span>Салон</span></button>
+            <div id="salon-light-pop" class="salon-light-pop hidden" role="dialog" aria-label="Свет в салоне">
+              <div class="salon-pop-head">
+                <span>Свет в салоне</span>
+                <span id="salon-pop-val">Авто</span>
+              </div>
+              <input id="salon-brightness" type="range" min="0" max="100" step="5" value="80" aria-label="Яркость света в салоне" />
+              <div class="salon-pop-row">
+                <button id="salon-auto" type="button" class="active">Авто</button>
+                <button id="salon-off" type="button">Выкл</button>
+                <button id="salon-tone-warm" type="button" class="active" title="Тёплый ламповый свет">Тёпл.</button>
+                <button id="salon-tone-cool" type="button" title="Холодный белый свет">Белый</button>
+              </div>
+            </div>
+          </div>
           <button id="sys-switch" class="sys-btn" type="button" title="Перевести ближайшую стрелку (Y)"><kbd>Y</kbd><span>Стрелка</span></button>
           <button id="sys-panto" class="sys-btn active" type="button" title="Поднять / опустить токоприёмник (P / З)"><kbd>P</kbd><span>Пантогр.</span></button>
           <button id="sys-wipers" class="sys-btn" type="button"><kbd>K</kbd><span>Щётки</span></button>
