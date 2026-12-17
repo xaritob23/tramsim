@@ -1188,6 +1188,18 @@ kbd {
   color: #ffe0a8;
 }
 
+.route-num-pill.alley {
+  background: linear-gradient(145deg, #6e2b36, #4a1a22);
+  border-color: rgba(242, 138, 122, 0.72);
+  color: #ffe1d9;
+}
+
+.tag.alley {
+  background: rgba(214, 96, 82, 0.24);
+  border-color: rgba(242, 138, 122, 0.52);
+  color: #ffd8cf;
+}
+
 .free-cam-hint {
   margin-top: 4px;
   padding: 6px 12px;

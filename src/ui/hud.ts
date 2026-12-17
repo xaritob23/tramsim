@@ -244,14 +244,15 @@ export class SimUI {
       btn.dataset.route = id;
       const isForest = Boolean(r.isSingleTrack);
       const isHighway = r.id === 'route31';
+      const isAlley = r.id === 'route9';
       const tagsHtml = r.badges
         .map(
           (b, i) =>
-            `<span class="tag ${i === 0 && isForest ? 'forest' : i === 0 && isHighway ? 'highway' : i === 0 && r.hasBridge ? 'accent' : ''}">${b}</span>`
+            `<span class="tag ${i === 0 && isForest ? 'forest' : i === 0 && isHighway ? 'highway' : i === 0 && isAlley ? 'alley' : i === 0 && r.hasBridge ? 'accent' : ''}">${b}</span>`
         )
         .join('');
       btn.innerHTML = `
-        <div class="route-num-pill ${isForest ? 'forest' : isHighway ? 'highway' : r.hasBridge ? 'bridge' : ''}">№${r.number}</div>
+        <div class="route-num-pill ${isForest ? 'forest' : isHighway ? 'highway' : isAlley ? 'alley' : r.hasBridge ? 'bridge' : ''}">№${r.number}</div>
         <div class="card-body">
           <div class="card-top">
             <span class="card-title">${r.name}</span>
@@ -1257,14 +1258,20 @@ export class SimUI {
         const isActiveTurn = state.activeConnectorId === edge.id;
         const isTurnout = edge.isTurnout;
         const isForest = edge.id === 'cor_forest';
+        const isAlley = edge.id === 'cor_alley';
+        const isLayoverLoop = edge.isLoop && edge.routes.length === 0;
         if (isActiveTurn) continue;
-        ctx.lineWidth = isTurnout ? 0.85 : 1.3;
-        ctx.setLineDash(isForest ? [3, 2] : []);
+        ctx.lineWidth = isLayoverLoop ? 1.5 : isTurnout ? 0.85 : 1.3;
+        ctx.setLineDash(isForest ? [3, 2] : isLayoverLoop ? [2.5, 2] : []);
         ctx.strokeStyle = isForest
           ? 'rgba(122, 196, 128, 0.42)'
-          : isTurnout
-            ? 'rgba(212, 192, 148, 0.24)'
-            : 'rgba(186, 182, 166, 0.36)';
+          : isAlley
+            ? 'rgba(242, 142, 122, 0.56)'
+            : isLayoverLoop
+              ? 'rgba(244, 200, 96, 0.62)'
+              : isTurnout
+                ? 'rgba(212, 192, 148, 0.24)'
+                : 'rgba(186, 182, 166, 0.36)';
         ctx.beginPath();
         const stride = Math.max(2, Math.floor(tr.count / (isTurnout ? 14 : 60)));
         for (let i = 0; i < tr.count; i += stride) {

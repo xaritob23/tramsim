@@ -952,17 +952,25 @@ function buildCarBody(
     addLowerSeg(1, cursor, d0);
     addWindowBay(1, cursor, d0);
 
-    // Door step well
-    const step = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.06, doorW), darkIronMat);
-    step.position.set(hW - 0.14, floorY - 0.18, dz);
-    group.add(step);
+    // Door step well & vertical framing jambs sealing doorway opening tightly
+    const step = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.06, doorW + 0.04), darkIronMat);
+    step.position.set(hW - 0.14, floorY - 0.04, dz);
+    const lowStep = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.06, doorW), darkIronMat);
+    lowStep.position.set(hW - 0.12, floorY - 0.24, dz);
+    group.add(step, lowStep);
+    for (const jz of [d0, d1]) {
+      const jamb = new THREE.Mesh(new THREE.BoxGeometry(wallT + 0.014, skirtH + winH + 0.06, 0.06), darkIronMat);
+      jamb.position.set(hW - wallT * 0.5, floorY + (skirtH + winH) * 0.5, jz);
+      group.add(jamb);
+    }
 
-    // Two door leaves on +X with TRUE hollow-framed upper glazing (so glass & salon are visible!)
-    const leafW = doorW * 0.48;
-    const upH = winH - 0.04;
+    // Two tightly joined door leaves on +X (zero center slit & zero horizontal gap between lower/upper halves!)
+    const leafW = doorW * 0.506;
+    const lowH = skirtH + 0.06; // overlaps threshold below & mid-rail/upper frame above!
+    const upH = winH + 0.04;
     const upMidY = sillY + winH * 0.5;
     const stileW = 0.072;
-    const railH = 0.092;
+    const railH = 0.098;
     const innerGlassW = Math.max(0.12, leafW - stileW * 2);
     const innerGlassH = Math.max(0.24, upH - railH * 2);
     for (const side of [-1, 1] as const) {
@@ -971,29 +979,34 @@ function buildCarBody(
       const cz = isSlide ? side * leafW * 0.5 : -side * leafW * 0.5;
 
       const lowLeaf = new THREE.Mesh(
-        new THREE.BoxGeometry(0.05, skirtH - 0.04, leafW),
+        new THREE.BoxGeometry(0.052, lowH, leafW),
         hasPatternLivery ? lowerMat : stripeMat
       );
-      lowLeaf.position.set(0, floorY + skirtH * 0.5, cz);
+      lowLeaf.position.set(0, floorY + skirtH * 0.5 + 0.01, cz);
       const leafOriginZ = isSlide ? dz : dz + side * (doorW * 0.5);
-      mapLowerUV(lowLeaf, hW - 0.04, floorY + skirtH * 0.5, leafOriginZ + cz);
+      mapLowerUV(lowLeaf, hW - 0.04, floorY + skirtH * 0.5 + 0.01, leafOriginZ + cz);
       leafGroup.add(lowLeaf);
 
+      // Solid waist belt rail bridging lower & upper door halves seamlessly
+      const midBelt = new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.082, leafW), upperMat);
+      midBelt.position.set(0, sillY, cz);
+      leafGroup.add(midBelt);
+
       // 4-sided hollow perimeter window frame in upperMat (no solid opaque core blocking glass!)
-      const topRail = new THREE.Mesh(new THREE.BoxGeometry(0.048, railH, leafW), upperMat);
+      const topRail = new THREE.Mesh(new THREE.BoxGeometry(0.052, railH, leafW), upperMat);
       topRail.position.set(0, upMidY + (upH - railH) * 0.5, cz);
-      const botRail = new THREE.Mesh(new THREE.BoxGeometry(0.048, railH, leafW), upperMat);
+      const botRail = new THREE.Mesh(new THREE.BoxGeometry(0.052, railH, leafW), upperMat);
       botRail.position.set(0, upMidY - (upH - railH) * 0.5, cz);
-      const leftStile = new THREE.Mesh(new THREE.BoxGeometry(0.048, innerGlassH, stileW), upperMat);
+      const leftStile = new THREE.Mesh(new THREE.BoxGeometry(0.052, upH, stileW), upperMat);
       leftStile.position.set(0, upMidY, cz - (leafW - stileW) * 0.5);
-      const rightStile = new THREE.Mesh(new THREE.BoxGeometry(0.048, innerGlassH, stileW), upperMat);
+      const rightStile = new THREE.Mesh(new THREE.BoxGeometry(0.052, upH, stileW), upperMat);
       rightStile.position.set(0, upMidY, cz + (leafW - stileW) * 0.5);
 
-      // Slim dark rubber/wood meeting gasket & see-through glass pane inside the hollow opening
-      const gasket = new THREE.Mesh(new THREE.BoxGeometry(0.056, skirtH + upH - 0.04, 0.022), darkIronMat);
-      gasket.position.set(0.003, floorY + (skirtH + upH) * 0.5, cz - (isSlide ? side : -side) * (leafW * 0.5 - 0.01));
+      // Full-height rubber meeting gasket firmly joining the left & right leaves at center seam
+      const gasket = new THREE.Mesh(new THREE.BoxGeometry(0.062, skirtH + winH + 0.06, 0.028), darkIronMat);
+      gasket.position.set(0.003, floorY + (skirtH + winH) * 0.5, cz - (isSlide ? side : -side) * (leafW * 0.5 - 0.004));
       const dGlass = new THREE.Mesh(
-        new THREE.BoxGeometry(0.018, innerGlassH + 0.01, innerGlassW + 0.01),
+        new THREE.BoxGeometry(0.02, innerGlassH + 0.04, innerGlassW + 0.04),
         glassMat
       );
       dGlass.position.set(0.002, upMidY, cz);
@@ -1053,14 +1066,31 @@ function buildCarBody(
     group.add(fas);
   }
 
-  // Optional welded rust-repair patch on СМЕ second car or АО-88
-  if (opts.extraPatch || style === 'ao88') {
+  // Optional subtle welded rust-repair patch on weathered СМЕ trailer or ТК-01К88 (ONLY on solid wall clear of ALL doorways!)
+  if ((opts.extraPatch || style === 'ao88') && !hasPatternLivery) {
+    const patchLen = 0.92;
+    const patchHalf = patchLen * 0.5;
     const patchMat = new THREE.MeshStandardMaterial({ color: '#6b6d6b', roughness: 0.88 });
-    const patch = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.36, 1.35), patchMat);
-    patch.position.set(hW + 0.01, floorY + 0.38, 0.4);
-    group.add(patch);
-    const patchL = patch.clone();
-    patchL.position.set(-hW - 0.01, floorY + 0.44, -1.1);
+    // Find a solid right-side panel with generous margin from every door opening (never blocking door #2!)
+    const solidSpans: [number, number][] = [];
+    let sc = wallStartZ + 0.25;
+    for (const dz of sortedDoors) {
+      const a = dz - doorW * 0.5 - 0.22;
+      if (a - sc >= patchLen) solidSpans.push([sc, a]);
+      sc = dz + doorW * 0.5 + 0.22;
+    }
+    if (wallEndZ - 0.25 - sc >= patchLen) solidSpans.push([sc, wallEndZ - 0.25]);
+    if (solidSpans.length > 0) {
+      const chosen = solidSpans[solidSpans.length - 1];
+      const pz = (chosen[0] + chosen[1]) * 0.5;
+      if (pz - patchHalf >= chosen[0] && pz + patchHalf <= chosen[1]) {
+        const patch = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.28, patchLen), patchMat);
+        patch.position.set(hW + 0.006, floorY + 0.36, pz);
+        group.add(patch);
+      }
+    }
+    const patchL = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.28, patchLen), patchMat);
+    patchL.position.set(-hW - 0.006, floorY + 0.42, -1.15);
     group.add(patchL);
   }
 
@@ -1301,16 +1331,46 @@ function buildCarBody(
         group.add(visor);
       }
 
-      // Heavy bumper & classic wooden-slat cowcatcher fender!
-      const bump = new THREE.Mesh(new THREE.BoxGeometry(W - 0.04, 0.18, 0.22), darkIronMat);
-      bump.position.set(0, floorY - 0.04, endZ + dir * 0.12);
+      // Heavy continuous wrap-around bumper solidly joined to apron, underframe & corner panels (zero floating gap!)
+      const bumpY = floorY - 0.01;
+      const bumpH = 0.22;
+      const bumpD = 0.32;
+      const bump = new THREE.Mesh(new THREE.BoxGeometry(W + 0.04, bumpH, bumpD), darkIronMat);
+      bump.position.set(0, bumpY, endZ + dir * 0.02); // spans inward past apron & underframe!
       group.add(bump);
 
+      // Solid lower filler valance tying bumper bottom directly back into the underframe beam
+      const bumpValance = new THREE.Mesh(
+        new THREE.BoxGeometry(W - 0.08, 0.18, cornerDepth + 0.28),
+        darkIronMat
+      );
+      bumpValance.position.set(0, floorY - 0.14, dir * (hL - (cornerDepth + 0.12) * 0.5));
+      group.add(bumpValance);
+
+      // Side wrap-around bumper returns connecting front/rear bumper cleanly to the side rocker panels
+      for (const sx of [-1, 1]) {
+        const wrapLen = cornerDepth + 0.28;
+        const wrap = new THREE.Mesh(new THREE.BoxGeometry(0.14, bumpH, wrapLen), darkIronMat);
+        wrap.position.set(sx * (hW - 0.04), bumpY, endZ - dir * (wrapLen * 0.5 - 0.16));
+        group.add(wrap);
+      }
+
       if (style === 'vintage' || style === 'artic') {
-        const fender = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.18, 0.38), rustTrimMat);
-        fender.position.set(0, 0.28, endZ + dir * 0.18);
-        fender.rotation.x = dir * 0.28;
+        // Classic cowcatcher fender firmly mounted to the bumper & underframe via 4 vertical/angled steel struts
+        const fender = new THREE.Mesh(new THREE.BoxGeometry(1.82, 0.18, 0.36), rustTrimMat);
+        fender.position.set(0, 0.28, endZ + dir * 0.14);
+        fender.rotation.x = dir * 0.26;
         group.add(fender);
+
+        for (const bx of [-0.74, -0.28, 0.28, 0.74]) {
+          const strut = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.44, 0.07), darkIronMat);
+          strut.position.set(bx, 0.49, endZ + dir * 0.06);
+          strut.rotation.x = dir * -0.18;
+          group.add(strut);
+        }
+        const fendCross = new THREE.Mesh(new THREE.BoxGeometry(1.74, 0.06, 0.07), darkIronMat);
+        fendCross.position.set(0, 0.46, endZ + dir * 0.08);
+        group.add(fendCross);
       }
 
       if (isFront) {
@@ -2659,8 +2719,7 @@ export function buildTram(
       -2.3,
       5.1
     );
-    front.collector = buildTrolleyPole(3.38, -0.35, false, [0, 0.08, 4.35]);
-    front.group.add(front.collector.pivot);
+    // Trolley pole on articulated ТС-02 lives on the REAR (second) section!
     cars.push(front);
     root.add(front.group);
 
@@ -2692,6 +2751,9 @@ export function buildTram(
       -5.0,
       2.4
     );
+    // Trolley pole mounted over rear section of ТС-02 (hL = 4.45 m), retriever reel on tailboard below fleet plate
+    rear.collector = buildTrolleyPole(3.38, 0.55, false, [0, -2.34, 4.02], 2.45);
+    rear.group.add(rear.collector.pivot);
     cars.push(rear);
     root.add(rear.group);
 
@@ -3674,7 +3736,7 @@ export function updateTramPose(
 
 export function getTramCollectorTipWorld(rig: TramRig, out = _tipPos): THREE.Vector3 {
   rig.root.updateMatrixWorld(true);
-  const col = rig.cars[0]?.collector;
+  const col = rig.cars.find((c) => c.collector)?.collector;
   if (col) {
     return col.tip.getWorldPosition(out);
   }

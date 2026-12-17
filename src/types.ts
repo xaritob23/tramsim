@@ -9,7 +9,7 @@ export type TramId =
   | 'stk002_dirty'
   | 'sv04';
 
-export type RouteId = 'route1' | 'route4' | 'route7' | 'route12' | 'route18' | 'route22' | 'route31';
+export type RouteId = 'route1' | 'route4' | 'route7' | 'route9' | 'route12' | 'route18' | 'route22' | 'route31';
 
 export type WeatherId = 'day' | 'monsoon' | 'sunset' | 'dusk';
 
@@ -53,7 +53,8 @@ export type ZoneType =
   | 'forest'
   | 'promenade'
   | 'highway'
-  | 'village';
+  | 'village'
+  | 'alley';
 
 export type CollectorType = 'trolley_pole' | 'pantograph' | 'bow';
 

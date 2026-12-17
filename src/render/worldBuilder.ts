@@ -936,12 +936,13 @@ function buildMainBridge(
       cap.position.set(tx, towerTopY + 1.2, sz * deckHalfW);
       root.add(cap);
 
-      // Massive twin-column vertical tower reinforcement
+      // Massive twin-column vertical tower reinforcement seated cleanly onto the lowered river pier cap
+      const legBotY = Math.min(getMainBridgeElevation(tx - 5.2), getMainBridgeElevation(tx + 5.2)) - 0.85;
       const leg = new THREE.Mesh(
-        new THREE.BoxGeometry(2.6, towerTopY - getMainBridgeElevation(tx), 2.1),
+        new THREE.BoxGeometry(2.6, towerTopY - legBotY, 2.1),
         steelMat
       );
-      leg.position.set(tx, (towerTopY + getMainBridgeElevation(tx)) * 0.5, sz * deckHalfW);
+      leg.position.set(tx, (towerTopY + legBotY) * 0.5, sz * deckHalfW);
       leg.castShadow = true;
       root.add(leg);
     }
@@ -951,13 +952,16 @@ function buildMainBridge(
       beam.position.set(tx, py, 0);
       root.add(beam);
     }
-    // Massive stained concrete masonry river pier with cutwater nose
-    const pierH = getMainBridgeElevation(tx) - waterY + 2.5;
+    // Massive stained concrete masonry river pier strictly BELOW the sloping bridge deck (never protruding through tracks!)
+    const pierTopY = Math.min(getMainBridgeElevation(tx - 5.2), getMainBridgeElevation(tx + 5.2)) - 0.85;
+    const pierBotY = waterY - 3.0;
+    const pierH = Math.max(2.0, pierTopY - pierBotY);
     const pier = new THREE.Mesh(
       new THREE.BoxGeometry(9.6, pierH, deckHalfW * 2 + 6.5),
       masonryMat
     );
-    pier.position.set(tx, waterY - 2.0 + pierH * 0.5, 0);
+    pier.name = `main_bridge_pier_${tx > 0 ? 'e' : 'w'}`;
+    pier.position.set(tx, pierBotY + pierH * 0.5, 0);
     pier.receiveShadow = true;
     root.add(pier);
   }
@@ -1154,8 +1158,13 @@ function buildSecondaryBridge(
   for (const dir of [-1, 1] as const) {
     const ax = dir * bridgeHalfLen;
     const ay = getMainBridgeElevation(ax);
-    const pier = new THREE.Mesh(new THREE.BoxGeometry(10, ay - waterY + 2, deckHalfW * 2 + 5), masonryMat);
-    pier.position.set(ax + dir * 4.5, (ay + waterY) * 0.5 - 1.1, 0);
+    // Keep secondary bridge masonry abutment strictly BELOW the sloping viaduct deck at its outer edge!
+    const secPierTopY = Math.min(getMainBridgeElevation(ax), getMainBridgeElevation(ax + dir * 10.0)) - 0.85;
+    const secPierBotY = waterY - 3.0;
+    const secPierH = Math.max(2.0, secPierTopY - secPierBotY);
+    const pier = new THREE.Mesh(new THREE.BoxGeometry(10, secPierH, deckHalfW * 2 + 5), masonryMat);
+    pier.name = `sec_bridge_abut_${style}_${dir > 0 ? 'e' : 'w'}`;
+    pier.position.set(ax + dir * 4.5, secPierBotY + secPierH * 0.5, 0);
     g.add(pier);
     const portalBar = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.2, deckHalfW * 2 + 2.2), steelMat);
     portalBar.position.set(ax, ay + 8.9, 0);
@@ -1211,8 +1220,12 @@ function buildSecondaryBridge(
     for (const side of [-1, 1] as const) {
       const px = side * towerX;
       const py = getMainBridgeElevation(px);
-      const caisson = new THREE.Mesh(new THREE.BoxGeometry(8.5, py - waterY + 2, deckHalfW * 2 + 6), masonryMat);
-      caisson.position.set(px, (py + waterY) * 0.5 - 1.2, 0);
+      const caisTopY = Math.min(getMainBridgeElevation(px - 4.6), getMainBridgeElevation(px + 4.6)) - 0.85;
+      const caisBotY = waterY - 3.0;
+      const caisH = Math.max(2.0, caisTopY - caisBotY);
+      const caisson = new THREE.Mesh(new THREE.BoxGeometry(8.5, caisH, deckHalfW * 2 + 6), masonryMat);
+      caisson.name = `cable_bridge_caisson_${side > 0 ? 'e' : 'w'}`;
+      caisson.position.set(px, caisBotY + caisH * 0.5, 0);
       g.add(caisson);
       const apex = new THREE.Vector3(px, py + pylonH, 0);
       for (const sz of [-1, 1] as const) {
@@ -2137,6 +2150,307 @@ interface HighwayVehicle {
  * animated highway traffic, and destination village д. Луговая (pond, wooden houses, chapel,
  * water tower, selmag, well, and instanced birch/pine groves) for route №31.
  */
+
+/**
+ * Builds the tight historic market alley ("Торговые ряды") for route №9:
+ * colorful 1–2 story shopfronts tucked right beside the cobble track (~7.7 m facade-to-facade),
+ * striped awnings, glowing storefronts, wooden produce crates, Russian signboards,
+ * overhead cross-street catenary span wires + warm festoon garlands (above 5.55 m wire),
+ * and two entry arches marking the 10 km/h zone!
+ */
+function buildMarketAlleyDistrict(
+  chunks: ChunkGrid,
+  tex: TextureLibrary,
+  rng: () => number,
+  network: TramNetwork | undefined,
+  lampBulbMat: THREE.MeshBasicMaterial,
+  facadeMats: THREE.MeshStandardMaterial[],
+  extraTextures: THREE.Texture[]
+): void {
+  const alleyEdge = network?.edges.get('cor_alley');
+  if (!alleyEdge) return;
+  const tr = alleyEdge.spline;
+  const stopPositions = alleyEdge.stops.map((st) => tr.sample(st.u * tr.totalLength).basePos.clone());
+
+  const wallColors = ['#c96f4b', '#d9a441', '#5a8f7b', '#c4524a', '#e3d1b0', '#4f7696', '#b88346', '#8d5b6c'];
+  const wallMats = wallColors.map(
+    (c) => new THREE.MeshStandardMaterial({ color: c, map: tex.masonry, roughness: 0.92 })
+  );
+  const awningColors = ['#b83227', '#1f6f5b', '#d48a1c', '#2b4c7e', '#8e2d52', '#3d7a3b'];
+  const awningMats = awningColors.map(
+    (c) => new THREE.MeshStandardMaterial({ color: c, map: tex.corrugatedTin, roughness: 0.85, side: THREE.DoubleSide })
+  );
+  const woodMat = new THREE.MeshStandardMaterial({ color: '#6b4423', roughness: 0.92 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: '#5c3c2e', roughness: 0.92 });
+  const winMat = new THREE.MeshStandardMaterial({
+    color: '#ffe4a8',
+    emissive: '#ffb84d',
+    emissiveIntensity: 0.45,
+    roughness: 0.25,
+    metalness: 0.15,
+  });
+  facadeMats.push(winMat);
+  const wireMat = new THREE.MeshBasicMaterial({ color: '#1b1d1f' });
+  const lanternMats = ['#ffd275', '#ff9b54', '#ffe9a8', '#ff7b6b'].map(
+    (c) => new THREE.MeshBasicMaterial({ color: c })
+  );
+  const crateColors = ['#d94e34', '#e8a825', '#5a9e3b', '#c96f91', '#d97b29'];
+  const crateMats = crateColors.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.88 }));
+
+  const shopNames: [string, string, string][] = [
+    ['ЧАЙ И КОФЕ', 'свежий помол', '#23473e'],
+    ['СПЕЦИИ', 'лавка востока', '#73291f'],
+    ['ПЕКАРНЯ', 'горячий хлеб', '#6e471b'],
+    ['ТКАНИ', 'шёлк и хлопок', '#2b3e63'],
+    ['КНИГИ', 'букинист', '#3f3028'],
+    ['ФРУКТЫ', 'сад и огород', '#2f5c2d'],
+    ['СЛАДОСТИ', 'халва · пахлава', '#692a48'],
+    ['ЦВЕТЫ', 'живые букеты', '#35594c'],
+    ['КОВРЫ', 'ручная работа', '#5e2323'],
+    ['АНТИКВАРИАТ', 'часы · посуда', '#363b47'],
+    ['ЛАВКА №9', 'бакалея', '#59421e'],
+    ['КЕРАМИКА', 'гончарная', '#4d3324'],
+  ];
+  const signMats = shopNames.map(([title, sub, bg]) => {
+    const st = makeSignTexture(title, sub, bg, '#fff1d0', '#e3b864', 256, 72);
+    extraTextures.push(st);
+    return new THREE.MeshStandardMaterial({ map: st, roughness: 0.55 });
+  });
+
+  const unitBox = new THREE.BoxGeometry(1, 1, 1);
+  const bulbGeo = new THREE.SphereGeometry(0.09, 6, 5);
+  const shopDepth = 4.4;
+  let wasAlley = false;
+  const entryArches: number[] = [];
+
+  for (let s = 20; s < tr.totalLength - 20; s += 7.8) {
+    const smp = tr.sample(s);
+    const inAlley = smp.zone === 'alley';
+    if (inAlley && !wasAlley) entryArches.push(s);
+    if (!inAlley && wasAlley) entryArches.push(Math.max(20, s - 7.8));
+    wasAlley = inAlley;
+    if (!inAlley) continue;
+
+    const curv = Math.abs(smp.curvature);
+    const tightLat = curv > 0.01 ? 4.45 : 3.85; // extra corner swing clearance on bends for 23.6 m СМЕ!
+    const nearStop = stopPositions.some((p) => Math.hypot(p.x - smp.basePos.x, p.z - smp.basePos.z) < 11);
+
+    const g = new THREE.Group();
+    g.position.copy(smp.basePos);
+    const m4 = new THREE.Matrix4().makeBasis(smp.right, WORLD_UP, smp.forward.clone().negate());
+    g.quaternion.setFromRotationMatrix(m4);
+
+    for (const side of [-1, 1] as const) {
+      // Keep right-side boarding platform & shelter fully clear of shop awnings at the 3 alley stops
+      const lat = side === 1 && nearStop ? Math.max(tightLat, 4.35) : tightLat;
+      const h = 4.9 + rng() * 2.5;
+      const len = curv > 0.01 ? 6.2 : 7.35;
+      const wallX = side * (lat + shopDepth * 0.5);
+      const faceX = side * lat;
+
+      const body = new THREE.Mesh(unitBox, wallMats[Math.floor(rng() * wallMats.length)]);
+      body.scale.set(shopDepth, h, len);
+      body.position.set(wallX, h * 0.5, 0);
+      body.castShadow = true;
+      body.receiveShadow = true;
+      g.add(body);
+
+      const cornice = new THREE.Mesh(unitBox, roofMat);
+      cornice.scale.set(shopDepth + 0.35, 0.28, len + 0.12);
+      cornice.position.set(wallX - side * 0.1, h + 0.12, 0);
+      g.add(cornice);
+
+      // Glowing shopfront display window + wooden frame
+      const win = new THREE.Mesh(unitBox, winMat);
+      win.scale.set(0.1, 1.85, len * 0.62);
+      win.position.set(faceX - side * 0.03, 1.55, 0);
+      g.add(win);
+
+      // Upper-story window when 2 floors tall
+      if (h > 6.0) {
+        const uw = new THREE.Mesh(unitBox, winMat);
+        uw.scale.set(0.08, 1.1, len * 0.42);
+        uw.position.set(faceX - side * 0.03, h - 1.35, 0);
+        g.add(uw);
+      }
+
+      // Signboard above storefront
+      const sign = new THREE.Mesh(unitBox, signMats[Math.floor(rng() * signMats.length)]);
+      sign.scale.set(0.08, 0.62, 2.35);
+      sign.position.set(faceX - side * 0.08, 3.55, 0);
+      g.add(sign);
+
+      // Slanted awning (edge stops >= 2.8 m from track centerline, well clear of 1.26 m tram half-width!)
+      if (!(side === 1 && nearStop) && rng() < 0.85) {
+        const awning = new THREE.Mesh(unitBox, awningMats[Math.floor(rng() * awningMats.length)]);
+        awning.scale.set(1.05, 0.08, len * 0.86);
+        awning.position.set(faceX - side * 0.5, 2.95, 0);
+        awning.rotation.z = side * 0.34;
+        g.add(awning);
+      }
+
+      // Compact wooden produce/goods crates hugging the wall (past 3.25 m from centerline)
+      if (!(side === 1 && nearStop) && rng() < 0.72) {
+        for (const cz of [-1.8, 1.6]) {
+          const crate = new THREE.Mesh(unitBox, woodMat);
+          crate.scale.set(0.46, 0.44, 0.78);
+          crate.position.set(faceX - side * 0.28, 0.22, cz);
+          g.add(crate);
+          const goods = new THREE.Mesh(unitBox, crateMats[Math.floor(rng() * crateMats.length)]);
+          goods.scale.set(0.38, 0.16, 0.68);
+          goods.position.set(faceX - side * 0.28, 0.5, cz);
+          g.add(goods);
+        }
+      }
+    }
+
+    // Overhead cross-street span wire + warm festoon lanterns strictly ABOVE the 5.55 m trolley wire!
+    if (Math.floor(s / 7.8) % 2 === 0) {
+      const spanW = tightLat * 2 + 0.4;
+      const wireY = 6.38;
+      const wire = new THREE.Mesh(unitBox, wireMat);
+      wire.scale.set(spanW, 0.025, 0.025);
+      wire.position.set(0, wireY, 0);
+      g.add(wire);
+      for (let i = -3; i <= 3; i++) {
+        const lx = i * (spanW * 0.125);
+        const sag = Math.cos((i / 3) * Math.PI * 0.5) * 0.28;
+        const bulb = new THREE.Mesh(bulbGeo, lanternMats[Math.abs(i + Math.floor(s)) % lanternMats.length]);
+        bulb.position.set(lx, wireY - sag, 0);
+        g.add(bulb);
+      }
+    }
+
+    chunks.addAt(smp.basePos.x, smp.basePos.z, g);
+  }
+
+  // Two welcoming iron entry arches at both ends of the 10 km/h alley
+  const archTex = makeSignTexture('ТОРГОВЫЕ РЯДЫ', 'УЗКИЙ ПРОЕЗД · ОГРАНИЧЕНИЕ 10 КМ/Ч', '#521e24', '#fff0cc', '#e8b95a', 512, 96);
+  extraTextures.push(archTex);
+  const archSignMat = new THREE.MeshStandardMaterial({ map: archTex, roughness: 0.45 });
+  const ironMat = new THREE.MeshStandardMaterial({ color: '#2b2420', roughness: 0.6, metalness: 0.55 });
+  for (const as of entryArches.slice(0, 2)) {
+    const smp = tr.sample(as);
+    const ag = new THREE.Group();
+    ag.position.copy(smp.basePos);
+    const m4 = new THREE.Matrix4().makeBasis(smp.right, WORLD_UP, smp.forward.clone().negate());
+    ag.quaternion.setFromRotationMatrix(m4);
+    for (const sx of [-1, 1]) {
+      const col = new THREE.Mesh(unitBox, ironMat);
+      col.scale.set(0.32, 7.2, 0.32);
+      col.position.set(sx * 3.75, 3.6, 0);
+      ag.add(col);
+      const lamp = new THREE.Mesh(bulbGeo, lampBulbMat);
+      lamp.scale.setScalar(1.8);
+      lamp.position.set(sx * 3.75, 7.38, 0);
+      ag.add(lamp);
+    }
+    const beam = new THREE.Mesh(unitBox, archSignMat);
+    beam.scale.set(7.6, 0.92, 0.22);
+    beam.position.set(0, 6.78, 0); // clears 5.55 m wire by > 0.77 m!
+    ag.add(beam);
+    chunks.addAt(smp.basePos.x, smp.basePos.z, ag);
+  }
+}
+
+/**
+ * Builds green central plazas, dispatcher kiosks, benches & P-layover signs
+ * inside the 4 dedicated turnaround/waiting loops (loop_nw, loop_ne, loop_sw, loop_se).
+ */
+function buildTurnaroundLoopTerminals(
+  chunks: ChunkGrid,
+  tex: TextureLibrary,
+  lampBulbMat: THREE.MeshBasicMaterial,
+  facadeMats: THREE.MeshStandardMaterial[],
+  extraTextures: THREE.Texture[]
+): void {
+  const loops: { x: number; z: number; title: string }[] = [
+    { x: -560, z: -780, title: 'К/СТ «СЕВЕРНАЯ»' },
+    { x: 560, z: -780, title: 'К/СТ «ПОРТ И ДОКИ»' },
+    { x: -560, z: 780, title: 'К/СТ «ЮЖНЫЙ МОСТ»' },
+    { x: 560, z: 780, title: 'К/СТ «ЮГО-ВОСТОЧНАЯ»' },
+  ];
+  const grassMat = new THREE.MeshStandardMaterial({ color: '#446338', roughness: 0.96 });
+  const curbMat = new THREE.MeshStandardMaterial({ color: '#8f897c', roughness: 0.92 });
+  const wallMat = new THREE.MeshStandardMaterial({ color: '#d8c9a8', map: tex.sidewalk, roughness: 0.9 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: '#2b5248', map: tex.corrugatedTin, roughness: 0.85 });
+  const trunkMat = new THREE.MeshStandardMaterial({ color: '#4f3824', roughness: 0.95 });
+  const crownMat = new THREE.MeshStandardMaterial({ color: '#355930', roughness: 0.9 });
+  const winMat = new THREE.MeshStandardMaterial({
+    color: '#ffe8b5',
+    emissive: '#ffbe55',
+    emissiveIntensity: 0.4,
+    roughness: 0.25,
+  });
+  facadeMats.push(winMat);
+  const ironMat = new THREE.MeshStandardMaterial({ color: '#2d3133', roughness: 0.7, metalness: 0.5 });
+
+  for (const lp of loops) {
+    const g = new THREE.Group();
+    g.position.set(lp.x, 0, lp.z);
+
+    // Circular landscaped park island (r = 25 m, comfortably inside R = 34 m loop track)
+    const lawn = new THREE.Mesh(new THREE.CylinderGeometry(24.5, 25.0, 0.22, 24), grassMat);
+    lawn.position.y = 0.08;
+    lawn.receiveShadow = true;
+    g.add(lawn);
+
+    const curb = new THREE.Mesh(new THREE.TorusGeometry(24.8, 0.24, 6, 28), curbMat);
+    curb.rotation.x = Math.PI * 0.5;
+    curb.position.y = 0.16;
+    g.add(curb);
+
+    // Dispatcher kiosk facing the outer apex of the loop
+    const kiosk = new THREE.Mesh(new THREE.BoxGeometry(6.8, 3.2, 4.4), wallMat);
+    kiosk.position.set(0, 1.78, 0);
+    kiosk.castShadow = true;
+    kiosk.receiveShadow = true;
+    g.add(kiosk);
+
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(7.8, 0.36, 5.4), roofMat);
+    roof.position.set(0, 3.55, 0);
+    g.add(roof);
+
+    for (const sz of [-1, 1]) {
+      const win = new THREE.Mesh(new THREE.BoxGeometry(3.8, 1.25, 0.08), winMat);
+      win.position.set(0, 2.05, sz * 2.22);
+      g.add(win);
+    }
+
+    const sTex = makeSignTexture(lp.title, 'ДИСПЕТЧЕРСКАЯ · ОТСТОЙ ТРАМВАЕВ', '#1d453d', '#fff2d2', '#d9ad54', 384, 84);
+    extraTextures.push(sTex);
+    const sMat = new THREE.MeshStandardMaterial({ map: sTex, roughness: 0.5 });
+    for (const sz of [-1, 1]) {
+      const board = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.85, 0.12), sMat);
+      board.position.set(0, 4.2, sz * 2.3);
+      if (sz < 0) board.rotation.y = Math.PI;
+      g.add(board);
+    }
+
+    // Ring of shade trees + lamp post
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + 0.4;
+      const tx = Math.cos(a) * 16.5;
+      const tz = Math.sin(a) * 16.5;
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.3, 3.2, 6), trunkMat);
+      trunk.position.set(tx, 1.7, tz);
+      g.add(trunk);
+      const crown = new THREE.Mesh(new THREE.DodecahedronGeometry(2.6, 0), crownMat);
+      crown.position.set(tx, 4.4, tz);
+      crown.castShadow = true;
+      g.add(crown);
+    }
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.12, 5.8, 6), ironMat);
+    pole.position.set(5.6, 3.0, 4.2);
+    g.add(pole);
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.22, 8, 6), lampBulbMat);
+    bulb.position.set(5.6, 6.0, 4.2);
+    g.add(bulb);
+
+    chunks.addAt(lp.x, lp.z, g);
+  }
+}
+
 function buildHighwayAndVillageDistrict(
   root: THREE.Group,
   chunks: ChunkGrid,
@@ -3639,6 +3953,7 @@ export async function buildSharedWorldAsync(
     }
 
   const leftEdge = (s: TrackSample): number => {
+    if (s.zone === 'alley') return -3.85;
     if (isSingle) return -2.45;
     if (isSpine) return -MAIN_BRIDGE.trackHalfSep; // meets twin rail cleanly at z = 0 with ZERO overlap!
     if (isLoop) return -2.1;
@@ -3646,6 +3961,7 @@ export async function buildSharedWorldAsync(
     return network ? -5.8 : -11.6;
   };
   const rightEdge = (s: TrackSample): number => {
+    if (s.zone === 'alley') return 3.85;
     if (isSingle || s.surface === 'grass') return 2.55;
     if (isLoop) return 3.6;
     return isSpine ? 7.2 : network ? 6.8 : 7.6;
@@ -3878,7 +4194,8 @@ export async function buildSharedWorldAsync(
       network?.isNearDepotDriveway(smp.basePos.x, smp.basePos.z) ||
       smp.surface === 'bridge' ||
       smp.surface === 'canal_bridge' ||
-      smp.surface === 'viaduct'
+      smp.surface === 'viaduct' ||
+      smp.zone === 'alley'
     ) {
       continue;
     }
@@ -3955,7 +4272,7 @@ export async function buildSharedWorldAsync(
     lampBulbMat,
     !isSingle && !isLoop,
     (s) => {
-      if (s.surface === 'bridge' || s.surface === 'canal_bridge') return true;
+      if (s.surface === 'bridge' || s.surface === 'canal_bridge' || s.zone === 'alley') return true;
       const po = typeof poleOff === 'function' ? poleOff(s) : poleOff;
       const px = s.basePos.x + s.right.x * po;
       const pz = s.basePos.z + s.right.z * po;
@@ -4142,6 +4459,11 @@ export async function buildSharedWorldAsync(
     if (x > HIGHWAY_CORRIDOR.xStart - 30 && x < HIGHWAY_CORRIDOR.xEnd + 30 && Math.abs(z - HIGHWAY_CORRIDOR.zCenter) < HIGHWAY_CORRIDOR.halfWidth + 8) return false;
     if (Math.hypot(x - 1520, z - 1344) < 30) return false;
     if (Math.hypot(x - VILLAGE_CENTER.pondX, z - VILLAGE_CENTER.pondZ) < VILLAGE_CENTER.pondR + 10) return false;
+    // Reserve narrow market alley (route №9) & 4 layover turnaround loops from random large buildings
+    if (x > -1065 && x < -495 && z > -480 && z < -250) return false;
+    for (const [lx, lz] of [[-560, -780], [560, -780], [-560, 780], [560, 780]]) {
+      if (Math.hypot(x - lx, z - lz) < 46) return false;
+    }
     return true;
   };
 
@@ -4150,6 +4472,8 @@ export async function buildSharedWorldAsync(
   await yieldFrame();
   buildForestDistrict(root, chunks, tex, rng, waterMeshes, isClear);
   const highwayVehicles = buildHighwayAndVillageDistrict(root, chunks, tex, rng, waterMeshes, lampBulbMat, facadeMats, extraTextures, isClear);
+  buildMarketAlleyDistrict(chunks, tex, rng, network, lampBulbMat, facadeMats, extraTextures);
+  buildTurnaroundLoopTerminals(chunks, tex, lampBulbMat, facadeMats, extraTextures);
 
   // 8. Gritty Karnapur buildings with 3D balconies, awnings, parapets, rooftop Sintex tanks & signs!
   const roofMat = new THREE.MeshStandardMaterial({ color: '#454038', roughness: 0.94 });
@@ -4284,7 +4608,8 @@ export async function buildSharedWorldAsync(
         smp.surface === 'grass' ||
         smp.zone === 'forest' ||
         smp.zone === 'highway' ||
-        smp.zone === 'village'
+        smp.zone === 'village' ||
+        smp.zone === 'alley'
       ) {
         continue;
       }
@@ -4536,6 +4861,15 @@ export async function buildSharedWorldAsync(
     addLens(4.68, redMat);
     addLens(4.35, yellowMat);
     addLens(4.02, greenMat);
+
+    // Crisp painted white stop-line across the tram & adjacent street lane right under the intersection signal
+    const stopLine = new THREE.Mesh(
+      new THREE.PlaneGeometry(7.2, 0.42),
+      new THREE.MeshBasicMaterial({ color: '#ece9dc' })
+    );
+    stopLine.rotation.x = -Math.PI * 0.5;
+    stopLine.position.set(2.4, -0.025, 0.2);
+    g.add(stopLine);
 
     root.add(g);
     signals.push({ id: sig.id, cycleSec: sig.cycleSec, phaseSec: sig.phaseSec, redMat, yellowMat, greenMat });

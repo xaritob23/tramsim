@@ -837,6 +837,13 @@ export function createSharedTrafficSystem(
   const _aiFwd: THREE.Vector3[] = aiTrams.map(() => new THREE.Vector3());
   const _pPos = new THREE.Vector3();
   const _pFwd = new THREE.Vector3();
+  const _tmpSmpF: TrackSample = { ..._tmpSmp, basePos: new THREE.Vector3(), pos: new THREE.Vector3(), forward: new THREE.Vector3(), right: new THREE.Vector3(), up: new THREE.Vector3() };
+  const _tmpSmpB: TrackSample = { ..._tmpSmp, basePos: new THREE.Vector3(), pos: new THREE.Vector3(), forward: new THREE.Vector3(), right: new THREE.Vector3(), up: new THREE.Vector3() };
+  const _WORLD_UP = new THREE.Vector3(0, 1, 0);
+  const _vehBack = new THREE.Vector3();
+  const _vehRight = new THREE.Vector3();
+  const _vehUp = new THREE.Vector3();
+  const _vehMat = new THREE.Matrix4();
 
   const update = (
     dt: number,
@@ -978,15 +985,27 @@ export function createSharedTrafficSystem(
         v.mesh.visible = !nearEnd;
       }
 
+      // Sample center plus front/rear axle positions so vehicles accurately pitch on bridge ramps & hills!
       const s2 = v.track.sample(v.s, _tmpSmp);
-      const roadY = s2.basePos.y - (s2.surface === 'bridge' ? 0.06 : 0.07);
+      const halfWB = Math.max(0.85, v.length * 0.32);
+      const sF = v.track.sample(v.s + halfWB, _tmpSmpF);
+      const sB = v.track.sample(v.s - halfWB, _tmpSmpB);
+      const surfOff = s2.surface === 'bridge' ? 0.06 : 0.07;
+      const roadY = Math.max(s2.basePos.y, (sF.basePos.y + sB.basePos.y) * 0.5) - surfOff;
       v.mesh.position.set(
         s2.basePos.x + s2.right.x * lat,
         roadY,
         s2.basePos.z + s2.right.z * lat
       );
-      const yaw = Math.atan2(-s2.forward.x, -s2.forward.z);
-      v.mesh.rotation.set(-s2.pitch, yaw, 0, 'YXZ');
+      // All street vehicle meshes face local -Z, so local +Z points backward (sB - sF)
+      _vehBack.subVectors(sB.basePos, sF.basePos);
+      if (_vehBack.lengthSq() > 1e-6) {
+        _vehBack.normalize();
+        _vehRight.crossVectors(_WORLD_UP, _vehBack).normalize();
+        _vehUp.crossVectors(_vehBack, _vehRight).normalize();
+        _vehMat.makeBasis(_vehRight, _vehUp, _vehBack);
+        v.mesh.quaternion.setFromRotationMatrix(_vehMat);
+      }
 
       const dTheta = -(v.speed * cdt) / v.wheelRadius;
       for (const w of v.wheels) w.rotation.x += dTheta;

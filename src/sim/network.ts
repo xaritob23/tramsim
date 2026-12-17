@@ -48,7 +48,10 @@ export interface EdgeStopDef {
 
 export interface EdgeSignalDef {
   id: string;
-  u: number;
+  /** Normalized 0..1 position (ignored when distBeforeEnd is specified) */
+  u?: number;
+  /** Fixed distance in meters before the edge's destination hub port (places signal at intersection stop-line!) */
+  distBeforeEnd?: number;
   cycleSec: number;
   phaseSec: number;
 }
@@ -287,10 +290,12 @@ function buildBalloonLoop(
   const x0 = outPort.x;
   const xNeck = x0 + dirX * neckLen;
   const xCtr = xNeck + dirX * 52;
-  const zOut = outPort.z; // +2.15 for dirX=+1 (east), -2.15 for dirX=-1 (west)
+  const zOut = outPort.z;
   const zIn = inPort.z;
-  const sideSign = dirX; // east (+1): swings +Z first (CCW); west (-1): swings -Z first (CCW)
-  const zPeak = sideSign * loopRadius;
+  const zMid = (zOut + zIn) * 0.5;
+  const sideSign = zOut >= zMid ? 1 : -1; // flare outward smoothly from exact double-track side (works at any Z!)
+  const zPeak = zMid + sideSign * loopRadius;
+  const zBackPeak = zMid - sideSign * loopRadius;
   const xApex = xCtr + dirX * loopRadius;
 
   const p0 = new THREE.Vector3(x0, 0, zOut);
@@ -308,22 +313,22 @@ function buildBalloonLoop(
     )
   );
   // First quarter circle to apex
-  const p3 = new THREE.Vector3(xApex, 0, 0);
+  const p3 = new THREE.Vector3(xApex, 0, zMid);
   path.add(
     new THREE.CubicBezierCurve3(
       p2.clone(),
       new THREE.Vector3(xCtr + dirX * loopRadius * K_CIRCLE, 0, zPeak),
-      new THREE.Vector3(xApex, 0, zPeak * K_CIRCLE),
+      new THREE.Vector3(xApex, 0, zMid + sideSign * loopRadius * K_CIRCLE),
       p3.clone()
     )
   );
   // Second quarter circle to opposite tangent
-  const p4 = new THREE.Vector3(xCtr, 0, -zPeak);
+  const p4 = new THREE.Vector3(xCtr, 0, zBackPeak);
   path.add(
     new THREE.CubicBezierCurve3(
       p3.clone(),
-      new THREE.Vector3(xApex, 0, -zPeak * K_CIRCLE),
-      new THREE.Vector3(xCtr + dirX * loopRadius * K_CIRCLE, 0, -zPeak),
+      new THREE.Vector3(xApex, 0, zMid - sideSign * loopRadius * K_CIRCLE),
+      new THREE.Vector3(xCtr + dirX * loopRadius * K_CIRCLE, 0, zBackPeak),
       p4.clone()
     )
   );
@@ -332,7 +337,7 @@ function buildBalloonLoop(
   path.add(
     new THREE.CubicBezierCurve3(
       p4.clone(),
-      new THREE.Vector3(xCtr - dirX * 26, 0, -zPeak),
+      new THREE.Vector3(xCtr - dirX * 26, 0, zBackPeak),
       new THREE.Vector3(xNeck + dirX * 26, 0, zIn),
       p5.clone()
     )
@@ -455,6 +460,7 @@ export function buildSharedTramNetwork(): TramNetwork {
       { id: 'st_hall_e', name: 'Сквер Ратуши', subtitle: 'К мосту Карна', u: 0.24, busyness: 10 },
       { id: 'st_esp_e', name: 'Западная эспланада', subtitle: 'Бульварная аллея', u: 0.78, busyness: 9 },
     ],
+    signals: [{ id: 'sig_w1_w', distBeforeEnd: 9, cycleSec: 28, phaseSec: 0 }],
   });
   addEdge({
     id: 'sp_ew_west',
@@ -471,7 +477,7 @@ export function buildSharedTramNetwork(): TramNetwork {
       { id: 'st_esp_w', name: 'Западная эспланада', subtitle: 'От моста Карна', u: 0.24, busyness: 9 },
       { id: 'st_hall_w', name: 'Площадь Ратуши', subtitle: 'Пересадка к лесу и рынку', u: 0.76, busyness: 11 },
     ],
-    signals: [{ id: 'sig_w_esp', u: 0.89, cycleSec: 26, phaseSec: 6 }],
+    signals: [{ id: 'sig_w_esp', distBeforeEnd: 9, cycleSec: 28, phaseSec: 0 }],
   });
 
   // Central Karna Bridge & Viaducts (W1 <-> E1, z = ±2.15, x ∈ [-406, +406], 812 m)
@@ -480,6 +486,7 @@ export function buildSharedTramNetwork(): TramNetwork {
     from: 'W1_E_out',
     to: 'E1_W_in',
     label: 'Мост Карна (→ Восток)',
+    signals: [{ id: 'sig_e1_w', distBeforeEnd: 9, cycleSec: 28, phaseSec: 0 }],
     curve: new ElevatedCurve(
       new THREE.LineCurve3(
         new THREE.Vector3(ports.get('W1_E_out')!.x, 0, TRACK_HALF_SEP),
@@ -496,6 +503,7 @@ export function buildSharedTramNetwork(): TramNetwork {
     from: 'E1_W_out',
     to: 'W1_E_in',
     label: 'Мост Карна (← Запад)',
+    signals: [{ id: 'sig_w1_e', distBeforeEnd: 9, cycleSec: 28, phaseSec: 0 }],
     curve: new ElevatedCurve(
       new THREE.LineCurve3(
         new THREE.Vector3(ports.get('E1_W_out')!.x, 0, -TRACK_HALF_SEP),
@@ -524,7 +532,7 @@ export function buildSharedTramNetwork(): TramNetwork {
       { id: 'st_be_e', name: 'Вокзальный пр.', subtitle: 'Спуск с моста Карна', u: 0.24, busyness: 9 },
       { id: 'st_arc_e', name: 'Торговые аркады', subtitle: 'К вокзалу Карнапур', u: 0.78, busyness: 10 },
     ],
-    signals: [{ id: 'sig_e_blvd', u: 0.89, cycleSec: 28, phaseSec: 12 }],
+    signals: [{ id: 'sig_e_blvd', distBeforeEnd: 9, cycleSec: 28, phaseSec: 0 }],
   });
   addEdge({
     id: 'sp_ew_east',
@@ -541,7 +549,7 @@ export function buildSharedTramNetwork(): TramNetwork {
       { id: 'st_be_w', name: 'Привокзальная пл.', subtitle: 'От вокзала и порта', u: 0.24, busyness: 10 },
       { id: 'st_arc_w', name: 'Восточная застава', subtitle: 'К мосту Карна', u: 0.78, busyness: 9 },
     ],
-    signals: [{ id: 'sig_e_ret', u: 0.89, cycleSec: 27, phaseSec: 18 }],
+    signals: [{ id: 'sig_e_ret', distBeforeEnd: 9, cycleSec: 28, phaseSec: 0 }],
   });
 
   // NEW North Arch Bridge (NW <-> NE, z = -780 ± 2.15, 812 m)
@@ -550,6 +558,7 @@ export function buildSharedTramNetwork(): TramNetwork {
     from: 'NW_E_out',
     to: 'NE_W_in',
     label: 'Северный арковый мост (→ Восток)',
+    signals: [{ id: 'sig_ne_w', distBeforeEnd: 9, cycleSec: 28, phaseSec: 0 }],
     curve: new ElevatedCurve(
       new THREE.LineCurve3(
         new THREE.Vector3(ports.get('NW_E_out')!.x, 0, ports.get('NW_E_out')!.z),
@@ -566,6 +575,7 @@ export function buildSharedTramNetwork(): TramNetwork {
     from: 'NE_W_out',
     to: 'NW_E_in',
     label: 'Северный арковый мост (← Запад)',
+    signals: [{ id: 'sig_nw_e', distBeforeEnd: 9, cycleSec: 28, phaseSec: 0 }],
     curve: new ElevatedCurve(
       new THREE.LineCurve3(
         new THREE.Vector3(ports.get('NE_W_out')!.x, 0, ports.get('NE_W_out')!.z),
@@ -584,6 +594,7 @@ export function buildSharedTramNetwork(): TramNetwork {
     from: 'SW_E_out',
     to: 'SE_W_in',
     label: 'Южный вантовый мост (→ Восток)',
+    signals: [{ id: 'sig_se_w', distBeforeEnd: 9, cycleSec: 28, phaseSec: 0 }],
     curve: new ElevatedCurve(
       new THREE.LineCurve3(
         new THREE.Vector3(ports.get('SW_E_out')!.x, 0, ports.get('SW_E_out')!.z),
@@ -600,6 +611,7 @@ export function buildSharedTramNetwork(): TramNetwork {
     from: 'SE_W_out',
     to: 'SW_E_in',
     label: 'Южный вантовый мост (← Запад)',
+    signals: [{ id: 'sig_sw_e', distBeforeEnd: 9, cycleSec: 28, phaseSec: 0 }],
     curve: new ElevatedCurve(
       new THREE.LineCurve3(
         new THREE.Vector3(ports.get('SE_W_out')!.x, 0, ports.get('SE_W_out')!.z),
@@ -639,8 +651,98 @@ export function buildSharedTramNetwork(): TramNetwork {
     turnSide: 0,
     classifyRouteId: 'route4',
     stops: [
-      { id: 'st_depot_w', name: 'Ратушное кольцо', subtitle: 'Западный терминал', u: 0.5, busyness: 9 },
+      { id: 'st_depot_w', name: 'Ратушное кольцо', subtitle: 'Западный терминал · отстой', u: 0.5, busyness: 9 },
     ],
+  });
+
+  // Dedicated layover turnaround loops (accessible via [Y] switch from hubs; 0 AI trams so players can park & rest!)
+  addEdge({
+    id: 'loop_nw',
+    from: 'NW_E_in',
+    to: 'NW_E_out',
+    label: 'Кольцо «Северная» (отстой)',
+    curve: buildBalloonLoop(ports.get('NW_E_in')!, ports.get('NW_E_out')!, -1, 102, 34),
+    isLoop: true,
+    allowCars: false,
+    turnSide: 0,
+    classifyRouteId: 'route18',
+    stops: [
+      { id: 'st_loop_nw', name: 'К/ст «Северная»', subtitle: 'Разворотное кольцо · отстой', u: 0.5, busyness: 4 },
+    ],
+  });
+  addEdge({
+    id: 'loop_ne',
+    from: 'NE_W_in',
+    to: 'NE_W_out',
+    label: 'Кольцо «Порт» (отстой)',
+    curve: buildBalloonLoop(ports.get('NE_W_in')!, ports.get('NE_W_out')!, 1, 102, 34),
+    isLoop: true,
+    allowCars: false,
+    turnSide: 0,
+    classifyRouteId: 'route1',
+    stops: [
+      { id: 'st_loop_ne', name: 'К/ст «Порт и Доки»', subtitle: 'Разворотное кольцо · отстой', u: 0.5, busyness: 4 },
+    ],
+  });
+  addEdge({
+    id: 'loop_sw',
+    from: 'SW_E_in',
+    to: 'SW_E_out',
+    label: 'Кольцо «Южная» (отстой)',
+    curve: buildBalloonLoop(ports.get('SW_E_in')!, ports.get('SW_E_out')!, -1, 102, 34),
+    isLoop: true,
+    allowCars: false,
+    turnSide: 0,
+    classifyRouteId: 'route22',
+    stops: [
+      { id: 'st_loop_sw', name: 'К/ст «Южный мост»', subtitle: 'Разворотное кольцо · отстой', u: 0.5, busyness: 4 },
+    ],
+  });
+  addEdge({
+    id: 'loop_se',
+    from: 'SE_W_in',
+    to: 'SE_W_out',
+    label: 'Кольцо «Восточная» (отстой)',
+    curve: buildBalloonLoop(ports.get('SE_W_in')!, ports.get('SE_W_out')!, 1, 102, 34),
+    isLoop: true,
+    allowCars: false,
+    turnSide: 0,
+    classifyRouteId: 'route7',
+    stops: [
+      { id: 'st_loop_se', name: 'К/ст «Юго-Восточная»', subtitle: 'Разворотное кольцо · отстой', u: 0.5, busyness: 4 },
+    ],
+  });
+
+  // Narrow historic market alley corridor (route №9: W2_N_out -> tight shop-lined lane 10 km/h -> W1_N_in)
+  const w2nOut = ports.get('W2_N_out')!;
+  const w1nIn = ports.get('W1_N_in')!;
+  addEdge({
+    id: 'cor_alley',
+    from: 'W2_N_out',
+    to: 'W1_N_in',
+    label: 'Торговый переулок (10 км/ч)',
+    allowCars: false,
+    curve: buildFilletedPath(
+      [
+        [w2nOut.x, w2nOut.z],
+        [w2nOut.x, -320],
+        [-880, -320],
+        [-880, -420],
+        [-640, -420],
+        [-640, -320],
+        [w1nIn.x, -320],
+        [w1nIn.x, w1nIn.z],
+      ],
+      [52, 46, 46, 46, 46, 52]
+    ),
+    classifyRouteId: 'route9',
+    wearMultiplier: 1.25,
+    stops: [
+      { id: 'st_al_spice', name: 'Лавка пряностей', subtitle: 'Узкий переулок · 10 км/ч', u: 0.3, busyness: 7 },
+      { id: 'st_al_rows', name: 'Торговые ряды', subtitle: 'Старый базар · центр', u: 0.5, busyness: 10 },
+      { id: 'st_al_tea', name: 'Чайный переулок', subtitle: 'Выезд к Парку Раджбаг', u: 0.72, busyness: 6 },
+    ],
+    signals: [{ id: 'sig_alley_w1', distBeforeEnd: 9, cycleSec: 28, phaseSec: 14 }],
   });
 
   // === 3. GIANT SINGLE-TRACK PINE FOREST LINE (№12, ~5.3 km woodland loop!) ===
@@ -759,7 +861,7 @@ export function buildSharedTramNetwork(): TramNetwork {
       { id: 'st_ne_pier', name: 'Грузовые причалы', subtitle: 'Краны и контейнеры', u: 0.52, busyness: 9 },
       { id: 'st_ne_ind', name: 'Промплощадка', subtitle: 'К вокзалу и мосту Карна', u: 0.84, busyness: 8 },
     ],
-    signals: [{ id: 'sig_ne_dock', u: 0.68, cycleSec: 26, phaseSec: 5 }],
+    signals: [{ id: 'sig_ne_dock', distBeforeEnd: 9, cycleSec: 28, phaseSec: 14 }],
   });
 
   // SW riverfront: Южная набережная и рынок (SW_N_out -> W1_S_in)
@@ -785,7 +887,7 @@ export function buildSharedTramNetwork(): TramNetwork {
       { id: 'st_sw_emb', name: 'Южная набережная', subtitle: 'Тихий путь вдоль Карны', u: 0.52, busyness: 7 },
       { id: 'st_sw_mkt', name: 'Южный рынок', subtitle: 'Брусчатка · базар', u: 0.84, busyness: 12 },
     ],
-    signals: [{ id: 'sig_sw_mkt', u: 0.91, cycleSec: 27, phaseSec: 17 }],
+    signals: [{ id: 'sig_sw_mkt', distBeforeEnd: 9, cycleSec: 28, phaseSec: 14 }],
   });
 
   // SE riverfront: Восточная набережная (E1_S_out -> SE_N_in, road-free park promenade!)
@@ -837,7 +939,7 @@ export function buildSharedTramNetwork(): TramNetwork {
       { id: 'st_nw_west', name: 'Западная слобода', subtitle: 'Жилые кварталы', u: 0.66, busyness: 8 },
       { id: 'st_nw_gate', name: 'Ратушные ворота', subtitle: 'К площади Ратуши', u: 0.88, busyness: 9 },
     ],
-    signals: [{ id: 'sig_nw_1', u: 0.78, cycleSec: 26, phaseSec: 8 }],
+    signals: [{ id: 'sig_nw_1', distBeforeEnd: 9, cycleSec: 28, phaseSec: 14 }],
   });
 
   // SW Outer: Ремесленники · Южные сады · Пр. Ткачей (W2_S_out -> SW_S_in)
@@ -862,7 +964,7 @@ export function buildSharedTramNetwork(): TramNetwork {
       { id: 'st_sw_mead', name: 'Дальняя поляна', subtitle: 'Выделенный путь в парке', u: 0.58, busyness: 6 },
       { id: 'st_sw_weav', name: 'Пр. Ткачей', subtitle: 'К Южному вантовому мосту', u: 0.82, busyness: 10 },
     ],
-    signals: [{ id: 'sig_sw_1', u: 0.24, cycleSec: 25, phaseSec: 11 }],
+    signals: [{ id: 'sig_sw_1', distBeforeEnd: 9, cycleSec: 28, phaseSec: 14 }],
   });
 
   // NE Outer: Канал Сагар · Северный маяк · Промпарк (E2_N_out -> NE_N_in)
@@ -894,7 +996,7 @@ export function buildSharedTramNetwork(): TramNetwork {
       { id: 'st_ne_cape', name: 'Северный маяк', subtitle: 'Крайняя северная точка', u: 0.62, busyness: 7 },
       { id: 'st_ne_yard', name: 'Северный терминал', subtitle: 'К Северному мосту', u: 0.84, busyness: 8 },
     ],
-    signals: [{ id: 'sig_ne_1', u: 0.92, cycleSec: 28, phaseSec: 15 }],
+    signals: [{ id: 'sig_ne_1', distBeforeEnd: 9, cycleSec: 28, phaseSec: 14 }],
   });
 
   // SE Outer split at hub S2(900, 1040) for suburban route №31 (Шоссе М-4 -> д. Луговая)
@@ -916,7 +1018,7 @@ export function buildSharedTramNetwork(): TramNetwork {
       { id: 'st_se_univ', name: 'Университетский пр.', subtitle: 'Учебный городок', u: 0.52, busyness: 11 },
     ],
     signals: [
-      { id: 'sig_se_1', u: 0.78, cycleSec: 27, phaseSec: 9 },
+      { id: 'sig_se_1', distBeforeEnd: 9, cycleSec: 28, phaseSec: 0 },
     ],
   });
 
@@ -943,7 +1045,7 @@ export function buildSharedTramNetwork(): TramNetwork {
       { id: 'st_se_stu', name: 'Аллея студентов', subtitle: 'К вокзалу Карнапур', u: 0.86, busyness: 9 },
     ],
     signals: [
-      { id: 'sig_se_2', u: 0.92, cycleSec: 27, phaseSec: 16 },
+      { id: 'sig_se_2', distBeforeEnd: 9, cycleSec: 28, phaseSec: 14 },
     ],
   });
 
@@ -1012,8 +1114,10 @@ export function buildSharedTramNetwork(): TramNetwork {
   // Hub W2 (Площадь Ратуши)
   addTurn('W2_E_in', 'W2_W_out', 'Ратуша / Сосновый бор', 0);
   addTurn('W2_E_in', 'W2_S_out', 'Южные сады · Рынок', -1);
+  addTurn('W2_E_in', 'W2_N_out', 'Торговый переулок (№9)', 1, 'route9');
   addTurn('W2_W_in', 'W2_E_out', 'Эспланада · Мост', 0);
   addTurn('W2_W_in', 'W2_S_out', 'Южные сады · Рынок', 1);
+  addTurn('W2_W_in', 'W2_N_out', 'Торговый переулок (№9)', -1, 'route9');
   addTurn('W2_N_in', 'W2_S_out', 'Южные сады · Рынок', 0);
   addTurn('W2_N_in', 'W2_E_out', 'Эспланада · Мост', -1);
   addTurn('W2_N_in', 'W2_W_out', 'Ратуша / Сосновый бор', 1);
@@ -1026,6 +1130,8 @@ export function buildSharedTramNetwork(): TramNetwork {
   addTurn('W1_S_in', 'W1_N_out', 'Парк Раджбаг · Сев. мост', 0);
   addTurn('W1_S_in', 'W1_E_out', 'Мост Карна (→ Восток)', 1);
   addTurn('W1_S_in', 'W1_W_out', 'Площадь Ратуши · Лес', -1);
+  addTurn('W1_N_in', 'W1_W_out', 'Площадь Ратуши (№9)', 1, 'route9');
+  addTurn('W1_N_in', 'W1_E_out', 'Мост Карна (→ Восток)', -1, 'route9');
 
   // Hub E1 (Мост Карна — Восток)
   addTurn('E1_W_in', 'E1_E_out', 'Вокзальный пр.', 0);
@@ -1124,6 +1230,15 @@ export function buildSharedTramNetwork(): TramNetwork {
       'sp_ew_west',
       't_W2_E_to_W2_S',
     ],
+    // №9: Старый базар — узкий торговый переулок (10 км/ч) + Ратушное кольцо
+    route9: [
+      'cor_alley',
+      't_W1_N_to_W1_W',
+      'sp_ew_west',
+      't_W2_E_to_W2_W',
+      'loop_west',
+      't_W2_W_to_W2_N',
+    ],
     // №12: Большой Сосновый бор — Рынок (огромная однопутка в лесу + Южные сады + набережная!)
     route12: [
       'cor_forest',
@@ -1204,6 +1319,7 @@ export function buildSharedTramNetwork(): TramNetwork {
     route4: { edgeId: 'sp_we_west', localS: 20 },
     route1: { edgeId: 'riv_nw_n', localS: 32 },
     route7: { edgeId: 'cor_sw', localS: 28 },
+    route9: { edgeId: 'cor_alley', localS: 260 },
     route12: { edgeId: 'cor_forest', localS: 38 },
     route31: { edgeId: 'cor_village', localS: 28 },
     route18: { edgeId: 'cor_ne', localS: 28 },
@@ -1246,7 +1362,11 @@ export function buildSharedTramNetwork(): TramNetwork {
         });
       }
       for (const sig of e.signals) {
-        const gs = sp.startS + sig.u * e.spline.totalLength;
+        const localS =
+          sig.distBeforeEnd !== undefined
+            ? Math.max(12, e.spline.totalLength - sig.distBeforeEnd)
+            : (sig.u ?? 0.95) * e.spline.totalLength;
+        const gs = sp.startS + localS;
         const smp = spline.sample(gs);
         if (
           NO_SIGNAL_ZONES.has(smp.zone) ||
@@ -1564,9 +1684,9 @@ export function buildSharedTramNetwork(): TramNetwork {
         id: 'depot_w_west',
         depotId: 'depot_west',
         depotName: 'Депо Западное',
-        directionLabel: '← Запад (Сосновый бор)',
+        directionLabel: '← Запад (Сосновый бор / Базар)',
         turnSide: -1,
-        routes: ['route12'],
+        routes: ['route12', 'route9'],
         targetEdgeId: 'sp_ew_west',
         mergeTarget: [wOriginX - wRadW, -TRACK_HALF_SEP],
         origin: [wOriginX, wOriginZ],
