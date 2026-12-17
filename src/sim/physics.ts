@@ -53,6 +53,8 @@ const ZONE_LABELS: Record<ZoneType, string> = {
   canal: 'Канал Сагар',
   forest: 'Сосновый лес',
   promenade: 'Речная набережная',
+  highway: 'Шоссе М-4',
+  village: 'д. Луговая',
 };
 
 const FAULT_META: Record<ServiceFaultType, { title: string; duration: number }> = {
@@ -76,7 +78,7 @@ export function getBogieOffsets(tramId: TramId): number[] {
       return [2.4, 10.0];
     case 'stk002':
     case 'stk002_dirty':
-      return [3.25, 12.35];
+      return [3.5, 12.1];
     case 'sv04':
       return [2.3, 9.5];
   }

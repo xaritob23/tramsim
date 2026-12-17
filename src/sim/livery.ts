@@ -392,32 +392,38 @@ export function buildLiverySideTexture(
       break;
     }
     case 'wave': {
+      // Mathematically periodic sinusoid so horizontal RepeatWrapping is 100% seamless across every panel!
+      const waveY = (x: number) => h * (0.4 + 0.17 * Math.sin((x / w) * Math.PI * 2));
       ctx.fillStyle = livery.secondary;
       ctx.beginPath();
       ctx.moveTo(0, 0);
       ctx.lineTo(w, 0);
-      ctx.lineTo(w, h * 0.34);
-      ctx.bezierCurveTo(w * 0.72, h * 0.12, w * 0.28, h * 0.66, 0, h * 0.34);
+      for (let x = w; x >= 0; x -= 8) ctx.lineTo(x, waveY(x));
       ctx.closePath();
       ctx.fill();
 
       ctx.strokeStyle = livery.stripe;
-      ctx.lineWidth = h * 0.1;
+      ctx.lineWidth = h * 0.11;
       ctx.beginPath();
-      ctx.moveTo(0, h * 0.36);
-      ctx.bezierCurveTo(w * 0.28, h * 0.68, w * 0.72, h * 0.14, w, h * 0.36);
+      for (let x = 0; x <= w; x += 8) {
+        if (x === 0) ctx.moveTo(x, waveY(x));
+        else ctx.lineTo(x, waveY(x));
+      }
       ctx.stroke();
       break;
     }
     case 'checkered': {
+      // Tile represents 4.0 m × ~0.80 m (5:1 physical aspect) -> 16 px wide × 40 px tall = true 12.5×12.5 cm square!
+      // 512 / 16 = 32 (even) -> perfectly seamless when repeating across sides, doors, pillars & ends!
+      const cellW = 16;
+      const cellH = 40;
+      const y0 = Math.round(h * 0.24);
       ctx.fillStyle = livery.secondary;
-      ctx.fillRect(0, 0, w, h * 0.34);
-      const cell = 16;
-      const y0 = Math.round(h * 0.28);
+      ctx.fillRect(0, 0, w, y0 + 2);
       for (let row = 0; row < 2; row++) {
-        for (let x = 0; x < w; x += cell) {
-          ctx.fillStyle = (Math.floor(x / cell) + row) % 2 === 0 ? livery.stripe : livery.secondary;
-          ctx.fillRect(x, y0 + row * cell, cell, cell);
+        for (let x = 0; x < w; x += cellW) {
+          ctx.fillStyle = (Math.floor(x / cellW) + row) % 2 === 0 ? livery.stripe : livery.secondary;
+          ctx.fillRect(x, y0 + row * cellH, cellW, cellH);
         }
       }
       ctx.fillStyle = 'rgba(0,0,0,0.18)';
@@ -451,10 +457,100 @@ export function buildLiverySideTexture(
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapS = livery.pattern === 'diagonal' ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
   tex.anisotropy = Math.min(8, maxAniso);
   return tex;
+}
+
+export interface BodyLiveryUVOpts {
+  /** World-carbody vertical span of the lower painted belt (m) */
+  yMin: number;
+  yMax: number;
+  /** Full carbody length along Z (m) — used by full-body non-repeating patterns like 'diagonal' */
+  carLength: number;
+  /** Full carbody width along X (m) — used when wrapping corners */
+  carWidth: number;
+  pattern: LiveryPattern;
+  /** Optional constant carbody-local position offset (e.g. closed door leaf origin) */
+  offsetX?: number;
+  offsetY?: number;
+  offsetZ?: number;
+  /** Optional rotation around Y applied to local geometry before projection (rad) */
+  rotY?: number;
+  /** Optional rotation around X applied to local geometry before projection (rad) */
+  rotX?: number;
+}
+
+/**
+ * Reprojects a mesh geometry's UVs into true physical carbody coordinates (meters)
+ * so checkered squares, waves, stripes and diagonal flashes have IDENTICAL scale
+ * and vertical alignment on long sidewalls, short between-door panels, doors & ends!
+ */
+export function applyBodyLiveryUVs(mesh: THREE.Mesh, opts: BodyLiveryUVOpts): void {
+  const geo = mesh.geometry;
+  const pos = geo.getAttribute('position');
+  if (!pos) return;
+  let norm = geo.getAttribute('normal');
+  if (!norm) {
+    geo.computeVertexNormals();
+    norm = geo.getAttribute('normal');
+  }
+  const uvArr = new Float32Array(pos.count * 2);
+  const ySpan = Math.max(0.05, opts.yMax - opts.yMin);
+  const ox = opts.offsetX ?? mesh.position.x;
+  const oy = opts.offsetY ?? mesh.position.y;
+  const oz = opts.offsetZ ?? mesh.position.z;
+  const rx = opts.rotX ?? mesh.rotation.x;
+  const ry = opts.rotY ?? mesh.rotation.y;
+  const cx = Math.cos(rx), sx = Math.sin(rx);
+  const cy = Math.cos(ry), sy = Math.sin(ry);
+  const tileLen = opts.pattern === 'wave' ? 6.4 : 4.0;
+  const hL = opts.carLength * 0.5;
+  const hW = Math.max(0.4, opts.carWidth * 0.5);
+
+  for (let i = 0; i < pos.count; i++) {
+    const lx = pos.getX(i);
+    const ly = pos.getY(i);
+    const lz = pos.getZ(i);
+    // Apply XYZ rotation (X then Y, matching standard Three.js Euler 'XYZ' with rz=0)
+    const y1 = ly * cx - lz * sx;
+    const z1 = ly * sx + lz * cx;
+    const wx = lx * cy + z1 * sy + ox;
+    const wy = y1 + oy;
+    const wz = -lx * sy + z1 * cy + oz;
+
+    const nlx = norm ? norm.getX(i) : 1;
+    const nly = norm ? norm.getY(i) : 0;
+    const nlz = norm ? norm.getZ(i) : 0;
+    const ny1 = nly * cx - nlz * sx;
+    const nz1 = nly * sx + nlz * cx;
+    const nx = nlx * cy + nz1 * sy;
+    const ny = ny1;
+    const nz = -nlx * sy + nz1 * cy;
+
+    const v = THREE.MathUtils.clamp((wy - opts.yMin) / ySpan, 0.002, 0.998);
+    let u = 0.5;
+    if (Math.abs(ny) <= 0.72) {
+      const isSide = Math.abs(nx) >= Math.abs(nz) * 0.85;
+      if (opts.pattern === 'diagonal') {
+        if (isSide) {
+          u = THREE.MathUtils.clamp((wz + hL) / opts.carLength, 0.002, 0.998);
+        } else {
+          // Wrap end aprons smoothly into the outer corner ends of the diagonal motif
+          const cornerFrac = THREE.MathUtils.clamp(1 - Math.abs(wx) / hW, 0, 1);
+          u = 0.015 + cornerFrac * 0.06;
+        }
+      } else {
+        // Continuous perimeter-like physical metric coordinate around the carbody (meters)
+        const metricCoord = isSide ? (nx >= 0 ? wz : -wz) : (nz >= 0 ? hL + (hW - wx) : -hL - (hW - wx));
+        u = metricCoord / tileLen;
+      }
+    }
+    uvArr[i * 2] = u;
+    uvArr[i * 2 + 1] = v;
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
 }
 
 /** Generates a solid-tinted roof or nose texture with optional soot / grime & mud splatter */
