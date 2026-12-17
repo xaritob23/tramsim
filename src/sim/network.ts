@@ -353,6 +353,7 @@ export function buildSharedTramNetwork(): TramNetwork {
     { id: 'NE', name: 'Северный мост (Восток)', x: 440, z: -780, halfSize: 40, setback: HUB_SETBACK },
     { id: 'SW', name: 'Южный мост (Запад)', x: -440, z: 780, halfSize: 40, setback: HUB_SETBACK },
     { id: 'SE', name: 'Южный мост (Восток)', x: 440, z: 780, halfSize: 40, setback: HUB_SETBACK },
+    { id: 'S2', name: 'Развилка «Шоссе М-4»', x: 900, z: 1040, halfSize: 40, setback: HUB_SETBACK },
   ];
 
   const ports = new Map<string, NetworkPort>();
@@ -896,35 +897,92 @@ export function buildSharedTramNetwork(): TramNetwork {
     signals: [{ id: 'sig_ne_1', u: 0.92, cycleSec: 28, phaseSec: 15 }],
   });
 
-  // SE Outer: Университет · Технопарк · Ботанический сад (SE_S_out -> E2_S_in)
+  // SE Outer split at hub S2(900, 1040) for suburban route №31 (Шоссе М-4 -> д. Луговая)
   addEdge({
-    id: 'cor_se',
+    id: 'cor_se_w',
     from: 'SE_S_out',
-    to: 'E2_S_in',
-    label: 'Университет · Технопарк · Ботсад',
+    to: 'S2_W_in',
+    label: 'Университетский пр.',
     curve: buildFilletedPath(
       [
         [ports.get('SE_S_out')!.x, ports.get('SE_S_out')!.z],
-        [ports.get('SE_S_out')!.x, 1040],
-        [1320, 1040],
+        [ports.get('SE_S_out')!.x, ports.get('S2_W_in')!.z],
+        [ports.get('S2_W_in')!.x, ports.get('S2_W_in')!.z],
+      ],
+      [56]
+    ),
+    classifyRouteId: 'route22',
+    stops: [
+      { id: 'st_se_univ', name: 'Университетский пр.', subtitle: 'Учебный городок', u: 0.52, busyness: 11 },
+    ],
+    signals: [
+      { id: 'sig_se_1', u: 0.78, cycleSec: 27, phaseSec: 9 },
+    ],
+  });
+
+  addEdge({
+    id: 'cor_se_e',
+    from: 'S2_E_out',
+    to: 'E2_S_in',
+    label: 'Технопарк · Ботанический сад',
+    curve: buildFilletedPath(
+      [
+        [ports.get('S2_E_out')!.x, ports.get('S2_E_out')!.z],
+        [1320, ports.get('S2_E_out')!.z],
         [1320, 145],
         [ports.get('E2_S_in')!.x, 145],
         [ports.get('E2_S_in')!.x, ports.get('E2_S_in')!.z],
       ],
-      [56, 56, 40, 38]
+      [56, 40, 38]
     ),
     classifyRouteId: 'route22',
     stops: [
-      { id: 'st_se_univ', name: 'Университетский пр.', subtitle: 'Учебный городок', u: 0.18, busyness: 11 },
-      { id: 'st_se_lib', name: 'Библиотека', subtitle: 'Книжные аркады', u: 0.34, busyness: 8 },
-      { id: 'st_se_tech', name: 'Технопарк «Восток»', subtitle: 'Деловой квартал', u: 0.52, busyness: 10 },
-      { id: 'st_se_bot', name: 'Ботанический сад', subtitle: 'Зелёная линия без дороги', u: 0.7, busyness: 7 },
-      { id: 'st_se_stu', name: 'Аллея студентов', subtitle: 'К вокзалу Карнапур', u: 0.88, busyness: 9 },
+      { id: 'st_se_lib', name: 'Библиотека', subtitle: 'Книжные аркады', u: 0.14, busyness: 8 },
+      { id: 'st_se_tech', name: 'Технопарк «Восток»', subtitle: 'Деловой квартал', u: 0.38, busyness: 10 },
+      { id: 'st_se_bot', name: 'Ботанический сад', subtitle: 'Зелёная линия без дороги', u: 0.64, busyness: 7 },
+      { id: 'st_se_stu', name: 'Аллея студентов', subtitle: 'К вокзалу Карнапур', u: 0.86, busyness: 9 },
     ],
     signals: [
-      { id: 'sig_se_1', u: 0.27, cycleSec: 27, phaseSec: 9 },
-      { id: 'sig_se_2', u: 0.93, cycleSec: 27, phaseSec: 16 },
+      { id: 'sig_se_2', u: 0.92, cycleSec: 27, phaseSec: 16 },
     ],
+  });
+
+  // Suburban corridor: Шоссе М-4 -> д. Луговая (CCW village loop around pond, zero self-intersections, 0 signals!)
+  const s2Out = ports.get('S2_S_out')!;
+  const s2In = ports.get('S2_S_in')!;
+  const trackSep = TRACK_HALF_SEP * 2;
+  addEdge({
+    id: 'cor_village',
+    from: 'S2_S_out',
+    to: 'S2_S_in',
+    label: 'Шоссе М-4 · д. Луговая',
+    isLoop: true,
+    allowCars: false,
+    curve: buildFilletedPath(
+      [
+        [s2Out.x, s2Out.z],
+        [s2Out.x, 1278],
+        [2680, 1278],
+        [2680, 580],
+        [2290, 580],
+        [2290, 1278 - trackSep],
+        [s2In.x, 1278 - trackSep],
+        [s2In.x, s2In.z],
+      ],
+      [52, 62, 62, 62, 62 - trackSep, 52 - trackSep]
+    ),
+    classifyRouteId: 'route31',
+    wearMultiplier: 0.88,
+    stops: [
+      { id: 'st_vil_m4_out', name: 'Шоссе М-4 · Выезд', subtitle: 'В сторону деревни', u: 0.08, busyness: 6 },
+      { id: 'st_vil_azs', name: 'АЗС «Восточная»', subtitle: 'Вдоль трассы М-4', u: 0.19, busyness: 4 },
+      { id: 'st_vil_field', name: 'Пшеничное поле', subtitle: 'Поворот к Луговой', u: 0.3, busyness: 4 },
+      { id: 'st_vil_edge', name: 'д. Луговая · Околица', subtitle: 'Восточная улица', u: 0.44, busyness: 7 },
+      { id: 'st_vil_pond', name: 'Сельский пруд и часовня', subtitle: 'Центр деревни Луговая', u: 0.56, busyness: 9 },
+      { id: 'st_vil_shop', name: 'Сельмаг · д. Луговая', subtitle: 'Западная улица', u: 0.68, busyness: 6 },
+      { id: 'st_vil_m4_in', name: 'Трасса М-4 (в город)', subtitle: 'К Университетскому пр.', u: 0.86, busyness: 5 },
+    ],
+    signals: [],
   });
 
   // === 6. JUNCTION TURNOUT & THROUGH-CURVES INSIDE ALL 8 HUB PLAZAS ===
@@ -1006,6 +1064,11 @@ export function buildSharedTramNetwork(): TramNetwork {
   addTurn('SE_N_in', 'SE_W_out', 'Южный вантовый мост', 1, 'route22');
   addTurn('SE_W_in', 'SE_S_out', 'Университет · Технопарк', 1, 'route7');
 
+  // Hub S2 (Развилка «Шоссе М-4»)
+  addTurn('S2_W_in', 'S2_E_out', 'Технопарк · Ботсад', 0, 'route7');
+  addTurn('S2_W_in', 'S2_S_out', 'Шоссе М-4 · д. Луговая', 1, 'route31');
+  addTurn('S2_S_in', 'S2_E_out', 'Технопарк · Вокзал', 1, 'route31');
+
   // === 7. SIX INTERCONNECTED GRAND SHARED-CORRIDOR ROUTES ===
   const ROUTE_CYCLES: Record<RouteId, string[]> = {
     // №4: Central Trunk — Ратуша ⇄ Мост Карна ⇄ Вокзал Карнапур
@@ -1050,7 +1113,9 @@ export function buildSharedTramNetwork(): TramNetwork {
       't_SW_S_to_SW_E',
       'br_s_we',
       't_SE_W_to_SE_S',
-      'cor_se',
+      'cor_se_w',
+      't_S2_W_to_S2_E',
+      'cor_se_e',
       't_E2_S_to_E2_W',
       'sp_ew_east',
       't_E1_E_to_E1_W',
@@ -1084,6 +1149,21 @@ export function buildSharedTramNetwork(): TramNetwork {
       't_E1_W_to_E1_E',
       'sp_we_east',
       't_E2_W_to_E2_N',
+    ],
+    // №31: Пригородный — Шоссе М-4 → д. Луговая → Технопарк → Вокзал → Вост. набережная
+    route31: [
+      'cor_village',
+      't_S2_S_to_S2_E',
+      'cor_se_e',
+      't_E2_S_to_E2_E',
+      'loop_east',
+      't_E2_E_to_E2_W',
+      'sp_ew_east',
+      't_E1_E_to_E1_S',
+      'riv_se_s',
+      't_SE_N_to_SE_S',
+      'cor_se_w',
+      't_S2_W_to_S2_S',
     ],
     // №22: Гранд-круг (3 моста!) — Вост. наб. → Южный мост → Мост Карна → Канал Сагар → Доки
     route22: [
@@ -1125,6 +1205,7 @@ export function buildSharedTramNetwork(): TramNetwork {
     route1: { edgeId: 'riv_nw_n', localS: 32 },
     route7: { edgeId: 'cor_sw', localS: 28 },
     route12: { edgeId: 'cor_forest', localS: 38 },
+    route31: { edgeId: 'cor_village', localS: 28 },
     route18: { edgeId: 'cor_ne', localS: 28 },
     route22: { edgeId: 'riv_se_s', localS: 30 },
   };
@@ -1526,7 +1607,7 @@ export function buildSharedTramNetwork(): TramNetwork {
         depotName: 'Депо Восточное',
         directionLabel: '← Запад (мост Карна)',
         turnSide: -1,
-        routes: ['route1', 'route7'],
+        routes: ['route1', 'route7', 'route31'],
         targetEdgeId: 'sp_ew_east',
         mergeTarget: [eOriginX - eRadW, -TRACK_HALF_SEP],
         origin: [eOriginX, eOriginZ],

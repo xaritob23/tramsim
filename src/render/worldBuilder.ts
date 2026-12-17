@@ -3,6 +3,7 @@ import type { RouteId, SurfaceType, TrackSample } from '../types';
 import {
   CANAL_BRIDGE,
   FOREST_LAKE,
+  HIGHWAY_CORRIDOR,
   getCanalElevation,
   getForestElevation,
   getMainBridgeElevation,
@@ -10,6 +11,7 @@ import {
   NO_SIGNAL_ZONES,
   ROUTE_ORDER,
   ROUTE_SPECS,
+  VILLAGE_CENTER,
   WORLD_LANDMARKS,
 } from '../sim/routes';
 import {
@@ -2122,6 +2124,523 @@ function buildPassenger(rng: () => number): THREE.Group {
 }
 
 /** Builds the scenic single-track Pine Forest district for Route 12 ("Озеро Сосновое", pines, birches, passing siding!) */
+
+interface HighwayVehicle {
+  group: THREE.Group;
+  x: number;
+  z: number;
+  speed: number; // signed (+X or -X)
+}
+
+/**
+ * Builds the suburban 4-lane М-4 highway corridor, gas station «Восточная», golden wheat fields,
+ * animated highway traffic, and destination village д. Луговая (pond, wooden houses, chapel,
+ * water tower, selmag, well, and instanced birch/pine groves) for route №31.
+ */
+function buildHighwayAndVillageDistrict(
+  root: THREE.Group,
+  chunks: ChunkGrid,
+  tex: TextureLibrary,
+  rng: () => number,
+  waterMeshes: THREE.Mesh[],
+  lampBulbMat: THREE.MeshBasicMaterial,
+  facadeMats: THREE.MeshStandardMaterial[],
+  extraTextures: THREE.Texture[],
+  isClear: (x: number, z: number, minDist: number) => boolean
+): HighwayVehicle[] {
+  const vehicles: HighwayVehicle[] = [];
+  const { zCenter, halfWidth, xStart, xEnd } = HIGHWAY_CORRIDOR;
+  const hwLen = xEnd - xStart;
+  const hwMidX = (xStart + xEnd) * 0.5;
+  const dummy = new THREE.Object3D();
+
+  // === 1. 4-LANE М-4 HIGHWAY DECK, SHOULDERS & BARRIERS ===
+  const hwAspMat = new THREE.MeshStandardMaterial({
+    map: tex.asphalt.map,
+    color: '#464a4e',
+    roughness: 0.9,
+  });
+  const shoulderMat = new THREE.MeshStandardMaterial({ color: '#6b675c', roughness: 0.96 });
+  const barrierMat = new THREE.MeshStandardMaterial({ color: '#a8adb0', roughness: 0.72, metalness: 0.25 });
+  const markMat = new THREE.MeshBasicMaterial({ color: '#f0efe6' });
+  const poleMat = new THREE.MeshStandardMaterial({ color: '#788088', roughness: 0.52, metalness: 0.65 });
+
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(hwLen, 0.08, halfWidth * 2), hwAspMat);
+  deck.position.set(hwMidX, -0.14, zCenter);
+  deck.receiveShadow = true;
+  root.add(deck);
+
+  for (const sz of [-1, 1]) {
+    const sh = new THREE.Mesh(new THREE.BoxGeometry(hwLen, 0.06, 3.2), shoulderMat);
+    sh.position.set(hwMidX, -0.155, zCenter + sz * (halfWidth + 1.6));
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(hwLen, 0.72, 0.26), barrierMat);
+    rail.position.set(hwMidX, 0.24, zCenter + sz * (halfWidth + 0.5));
+    const edgeLine = new THREE.Mesh(new THREE.PlaneGeometry(hwLen, 0.18), markMat);
+    edgeLine.rotation.x = -Math.PI * 0.5;
+    edgeLine.position.set(hwMidX, -0.09, zCenter + sz * (halfWidth - 0.7));
+    root.add(sh, rail, edgeLine);
+  }
+  const median = new THREE.Mesh(new THREE.BoxGeometry(hwLen, 0.92, 0.85), barrierMat);
+  median.position.set(hwMidX, 0.34, zCenter);
+  root.add(median);
+  for (const sz of [-0.75, 0.75]) {
+    const ml = new THREE.Mesh(new THREE.PlaneGeometry(hwLen, 0.16), markMat);
+    ml.rotation.x = -Math.PI * 0.5;
+    ml.position.set(hwMidX, -0.09, zCenter + sz);
+    root.add(ml);
+  }
+
+  // Instanced dashed lane dividers (1 draw call)
+  const dashStep = 15;
+  const dashCols = Math.floor(hwLen / dashStep);
+  const dashInst = new THREE.InstancedMesh(new THREE.PlaneGeometry(6.5, 0.18), markMat, dashCols * 2);
+  let di = 0;
+  for (let i = 0; i < dashCols; i++) {
+    const dx = xStart + 10 + i * dashStep;
+    for (const lz of [zCenter - 7.1, zCenter + 7.1]) {
+      dummy.position.set(dx, -0.088, lz);
+      dummy.rotation.set(-Math.PI * 0.5, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      dashInst.setMatrixAt(di++, dummy.matrix);
+    }
+  }
+  dashInst.instanceMatrix.needsUpdate = true;
+  root.add(dashInst);
+
+  // Instanced twin-arm highway lamps along the median (42 lamps = 3 draw calls)
+  const lampCount = 42;
+  const mastInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.11, 0.19, 10.5, 6), poleMat, lampCount);
+  const armInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.16, 0.16, 5.2), poleMat, lampCount);
+  const bulbInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.45, 0.18, 0.9), lampBulbMat, lampCount * 2);
+  for (let i = 0; i < lampCount; i++) {
+    const lx = xStart + 35 + (i / (lampCount - 1)) * (hwLen - 70);
+    dummy.position.set(lx, 5.15, zCenter);
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    mastInst.setMatrixAt(i, dummy.matrix);
+    dummy.position.set(lx, 10.25, zCenter);
+    dummy.updateMatrix();
+    armInst.setMatrixAt(i, dummy.matrix);
+    for (let s = 0; s < 2; s++) {
+      dummy.position.set(lx, 10.08, zCenter + (s === 0 ? -2.35 : 2.35));
+      dummy.updateMatrix();
+      bulbInst.setMatrixAt(i * 2 + s, dummy.matrix);
+    }
+  }
+  mastInst.instanceMatrix.needsUpdate = true;
+  armInst.instanceMatrix.needsUpdate = true;
+  bulbInst.instanceMatrix.needsUpdate = true;
+  root.add(mastInst, armInst, bulbInst);
+
+  // 4 overhead highway portal gantries with legible blue destination signage
+  const gantryDefs: { x: number; tE: string; sE: string; tW: string; sW: string }[] = [
+    { x: 780, tE: 'М-4 · Д. ЛУГОВАЯ →', sE: 'АЗС 700 м · ПОВОРОТ 1.5 км', tW: '← КАРНАПУР · ЦЕНТР', sW: 'ЮЖНЫЙ МОСТ · ВОКЗАЛ' },
+    { x: 1360, tE: 'АЗС «ВОСТОЧНАЯ» ↘', sE: '150 м · 24 ЧАСА', tW: '← УНИВЕРСИТЕТ', sW: 'ТЕХНОПАРК · ДЕПО' },
+    { x: 1980, tE: 'Д. ЛУГОВАЯ ↗ 300 м', sE: 'ПРУД · СЕЛЬМАГ · ЧАСОВНЯ', tW: '← КАРНАПУР · М-4', sW: 'ВОСТОЧНЫЙ РАЙОН' },
+    { x: 2580, tE: 'ВОСТОЧНАЯ ТРАССА М-4 →', sE: 'ОБЛАСТЬ · ОБЪЕЗДНАЯ', tW: '← Д. ЛУГОВАЯ · КАРНАПУР', sW: 'ТРАМВАЙ №31 РЯДОМ' },
+  ];
+  for (const gd of gantryDefs) {
+    const gg = new THREE.Group();
+    gg.position.set(gd.x, 0, zCenter);
+    for (const sz of [-1, 1]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.55, 8.2, 0.55), poleMat);
+      leg.position.set(0, 4.0, sz * (halfWidth + 2.4));
+      gg.add(leg);
+    }
+    const truss = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.72, halfWidth * 2 + 5.6), poleMat);
+    truss.position.set(0, 7.85, 0);
+    gg.add(truss);
+    const sEastTex = makeSignTexture(gd.tE, gd.sE, '#144b8f', '#ffffff', '#ffffff', 512, 160);
+    const sWestTex = makeSignTexture(gd.tW, gd.sW, '#144b8f', '#ffffff', '#ffffff', 512, 160);
+    extraTextures.push(sEastTex, sWestTex);
+    const sEast = new THREE.Mesh(new THREE.PlaneGeometry(9.6, 2.5), new THREE.MeshBasicMaterial({ map: sEastTex }));
+    sEast.rotation.y = -Math.PI * 0.5;
+    sEast.position.set(-0.34, 7.85, 7.0);
+    const sWest = new THREE.Mesh(new THREE.PlaneGeometry(9.6, 2.5), new THREE.MeshBasicMaterial({ map: sWestTex }));
+    sWest.rotation.y = Math.PI * 0.5;
+    sWest.position.set(0.34, 7.85, -7.0);
+    gg.add(sEast, sWest);
+    chunks.addAt(gd.x, zCenter, gg);
+  }
+
+  // === 2. GAS STATION «ВОСТОЧНАЯ» AT (1520, 1344) ===
+  const azs = new THREE.Group();
+  azs.position.set(1520, 0, 1344);
+  const pad = new THREE.Mesh(new THREE.BoxGeometry(46, 0.08, 28), hwAspMat);
+  pad.position.set(0, -0.13, 0);
+  const canopyMat = new THREE.MeshStandardMaterial({ color: '#e8ecee', roughness: 0.45 });
+  const canopyTrim = new THREE.MeshStandardMaterial({ color: '#e06b18', roughness: 0.4 });
+  const canopy = new THREE.Mesh(new THREE.BoxGeometry(20, 0.9, 12), canopyMat);
+  canopy.position.set(-4, 5.2, -3);
+  const fascia = new THREE.Mesh(new THREE.BoxGeometry(20.3, 0.48, 12.3), canopyTrim);
+  fascia.position.set(-4, 5.2, -3);
+  azs.add(pad, canopy, fascia);
+  for (const px of [-10, 2]) {
+    for (const pz of [-6, 0]) {
+      const col = new THREE.Mesh(new THREE.BoxGeometry(0.55, 5.2, 0.55), canopyMat);
+      col.position.set(px, 2.5, pz);
+      azs.add(col);
+    }
+  }
+  const pumpMat = new THREE.MeshStandardMaterial({ color: '#d44c1a', roughness: 0.42 });
+  for (const px of [-8, -4, 0]) {
+    const pump = new THREE.Mesh(new THREE.BoxGeometry(0.75, 1.85, 0.65), pumpMat);
+    pump.position.set(px, 0.85, -3);
+    azs.add(pump);
+  }
+  const shop = new THREE.Mesh(new THREE.BoxGeometry(14, 4.1, 8.5), canopyMat);
+  shop.position.set(11, 1.95, 5);
+  const shopBand = new THREE.Mesh(new THREE.BoxGeometry(14.3, 0.75, 8.8), canopyTrim);
+  shopBand.position.set(11, 3.7, 5);
+  const azsSignTex = makeSignTexture('АЗС «ВОСТОЧНАЯ»', 'АИ-92 · АИ-95 · ДТ · КОФЕ', '#1a2430', '#ffe082', '#e06b18', 384, 128);
+  extraTextures.push(azsSignTex);
+  const azsSign = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 2.0), new THREE.MeshBasicMaterial({ map: azsSignTex }));
+  azsSign.position.set(11, 3.6, 0.56);
+  azsSign.rotation.y = Math.PI;
+  const pylon = new THREE.Mesh(new THREE.BoxGeometry(2.4, 9.5, 0.6), new THREE.MeshStandardMaterial({ color: '#1b2733', roughness: 0.4 }));
+  pylon.position.set(-18, 4.65, -10.5);
+  azs.add(shop, shopBand, azsSign, pylon);
+  chunks.addAt(1520, 1344, azs);
+
+  // === 3. 18 ANIMATED HIGHWAY VEHICLES (CARS & TRUCKS, SHARED GEOS/MATS!) ===
+  const carMats = ['#b83227', '#265c8a', '#d4d8dc', '#2d3136', '#c99326', '#2e6b48', '#6b4373', '#9aa4ad'].map(
+    (c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.42, metalness: 0.3 })
+  );
+  const trailerMat = new THREE.MeshStandardMaterial({ color: '#e2e5e8', roughness: 0.6 });
+  const cabGlassMat = new THREE.MeshStandardMaterial({ color: '#1c2832', roughness: 0.25, metalness: 0.4 });
+  const tireMat = new THREE.MeshStandardMaterial({ color: '#161616', roughness: 0.92 });
+  const hlMat = new THREE.MeshBasicMaterial({ color: '#fff3cc' });
+  const tlMat = new THREE.MeshBasicMaterial({ color: '#ff3420' });
+  const wheelGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.26, 8);
+  wheelGeo.rotateX(Math.PI * 0.5);
+  const carBodyGeo = new THREE.BoxGeometry(4.4, 0.85, 1.82);
+  const carCabGeo = new THREE.BoxGeometry(2.3, 0.68, 1.58);
+  const carRoofGeo = new THREE.BoxGeometry(1.9, 0.08, 1.54);
+  const lampStripGeo = new THREE.BoxGeometry(0.08, 0.2, 1.5);
+  const trailerGeo = new THREE.BoxGeometry(8.8, 2.7, 2.4);
+  const truckCabGeo = new THREE.BoxGeometry(2.4, 2.4, 2.35);
+  const truckWsGeo = new THREE.BoxGeometry(0.1, 1.0, 2.0);
+  const lanes = [
+    { z: zCenter + 4.4, speed: 27 },
+    { z: zCenter + 9.9, speed: 19 },
+    { z: zCenter - 4.4, speed: -28 },
+    { z: zCenter - 9.9, speed: -20 },
+  ];
+  for (let i = 0; i < 18; i++) {
+    const lane = lanes[i % lanes.length];
+    const isTruck = i % 5 === 1;
+    const vg = new THREE.Group();
+    vg.userData.noMerge = true;
+    const bMat = carMats[i % carMats.length];
+    if (isTruck) {
+      const trailer = new THREE.Mesh(trailerGeo, trailerMat);
+      trailer.position.set(-1.3, 2.15, 0);
+      const cab = new THREE.Mesh(truckCabGeo, bMat);
+      cab.position.set(4.5, 1.85, 0);
+      const ws = new THREE.Mesh(truckWsGeo, cabGlassMat);
+      ws.position.set(5.72, 2.25, 0);
+      vg.add(trailer, cab, ws);
+      for (const wx of [-4.2, -2.5, 1.5, 4.6]) {
+        for (const wz of [-1.15, 1.15]) {
+          const w = new THREE.Mesh(wheelGeo, tireMat);
+          w.scale.setScalar(1.3);
+          w.position.set(wx, 0.4, wz);
+          vg.add(w);
+        }
+      }
+    } else {
+      const body = new THREE.Mesh(carBodyGeo, bMat);
+      body.position.set(0, 0.72, 0);
+      const cabin = new THREE.Mesh(carCabGeo, cabGlassMat);
+      cabin.position.set(-0.2, 1.4, 0);
+      const roof = new THREE.Mesh(carRoofGeo, bMat);
+      roof.position.set(-0.2, 1.76, 0);
+      const hl = new THREE.Mesh(lampStripGeo, hlMat);
+      hl.position.set(2.22, 0.76, 0);
+      const tl = new THREE.Mesh(lampStripGeo, tlMat);
+      tl.position.set(-2.22, 0.76, 0);
+      vg.add(body, cabin, roof, hl, tl);
+      for (const wx of [-1.35, 1.35]) {
+        for (const wz of [-0.88, 0.88]) {
+          const w = new THREE.Mesh(wheelGeo, tireMat);
+          w.position.set(wx, 0.28, wz);
+          vg.add(w);
+        }
+      }
+    }
+    const vx = xStart + 40 + ((i * 173 + rng() * 90) % (hwLen - 80));
+    vg.position.set(vx, 0, lane.z);
+    if (lane.speed < 0) vg.rotation.y = Math.PI;
+    root.add(vg);
+    vehicles.push({ group: vg, x: vx, z: lane.z, speed: lane.speed + (rng() - 0.5) * 3 });
+  }
+
+  // === 4. GOLDEN WHEAT FIELDS & HAY BALES ===
+  const fieldDefs = [
+    { x: 1780, z: 1000, w: 720, d: 440, col: '#c4a64a' },
+    { x: 1780, z: 1520, w: 960, d: 290, col: '#b3953e' },
+    { x: 2520, z: 1510, w: 560, d: 280, col: '#8fa349' },
+  ];
+  for (const fd of fieldDefs) {
+    const fm = new THREE.Mesh(
+      new THREE.PlaneGeometry(fd.w, fd.d),
+      new THREE.MeshStandardMaterial({ color: fd.col, roughness: 0.98 })
+    );
+    fm.rotation.x = -Math.PI * 0.5;
+    fm.position.set(fd.x, -0.175, fd.z);
+    fm.receiveShadow = true;
+    root.add(fm);
+  }
+  const baleMat = new THREE.MeshStandardMaterial({ color: '#d4b354', roughness: 0.96 });
+  const baleGeo = new THREE.CylinderGeometry(0.95, 0.95, 1.5, 10);
+  baleGeo.rotateZ(Math.PI * 0.5);
+  const baleInst = new THREE.InstancedMesh(baleGeo, baleMat, 28);
+  for (let i = 0; i < 28; i++) {
+    const bx = 1480 + rng() * 580;
+    const bz = i < 18 ? 840 + rng() * 340 : 1400 + rng() * 220;
+    dummy.position.set(bx, 0.78, bz);
+    dummy.rotation.set(0, rng() * Math.PI, 0);
+    dummy.scale.setScalar(0.9 + rng() * 0.25);
+    dummy.updateMatrix();
+    baleInst.setMatrixAt(i, dummy.matrix);
+  }
+  baleInst.instanceMatrix.needsUpdate = true;
+  root.add(baleInst);
+
+  // === 5. VILLAGE Д. ЛУГОВАЯ ===
+  const { pondX, pondZ, pondR } = VILLAGE_CENTER;
+  const meadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(760, 820),
+    new THREE.MeshStandardMaterial({ color: '#5f7d41', roughness: 0.98 })
+  );
+  meadow.rotation.x = -Math.PI * 0.5;
+  meadow.position.set(2485, -0.18, 860);
+  meadow.receiveShadow = true;
+  root.add(meadow);
+
+  const dirtMat = new THREE.MeshStandardMaterial({ color: '#9c8664', roughness: 0.98 });
+  const dirtNS = new THREE.Mesh(new THREE.PlaneGeometry(8.5, 620), dirtMat);
+  dirtNS.rotation.x = -Math.PI * 0.5;
+  dirtNS.position.set(2485, -0.155, 920);
+  const dirtEW = new THREE.Mesh(new THREE.PlaneGeometry(340, 8.5), dirtMat);
+  dirtEW.rotation.x = -Math.PI * 0.5;
+  dirtEW.position.set(2485, -0.155, 1020);
+  root.add(dirtNS, dirtEW);
+
+  const bank = new THREE.Mesh(
+    new THREE.CircleGeometry(pondR + 7, 32),
+    new THREE.MeshStandardMaterial({ color: '#c4b186', roughness: 0.96 })
+  );
+  bank.rotation.x = -Math.PI * 0.5;
+  bank.position.set(pondX, -0.145, pondZ);
+  const pondWater = new THREE.Mesh(
+    new THREE.CircleGeometry(pondR, 32),
+    new THREE.MeshStandardMaterial({ map: tex.water, color: '#2b6f7a', roughness: 0.22, metalness: 0.28 })
+  );
+  pondWater.rotation.x = -Math.PI * 0.5;
+  pondWater.position.set(pondX, -0.11, pondZ);
+  waterMeshes.push(pondWater);
+  root.add(bank, pondWater);
+
+  const woodMat = new THREE.MeshStandardMaterial({ color: '#7a5838', roughness: 0.92 });
+  const pier = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.22, 16), woodMat);
+  pier.position.set(pondX, 0.14, pondZ + pondR - 2);
+  chunks.addAt(pondX, pondZ + pondR, pier);
+
+  const wallMats = ['#b58554', '#c9b492', '#8fa88e', '#a46c4a', '#d4c8b0', '#7e97a8'].map(
+    (c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.9 })
+  );
+  const roofMats = ['#7a3426', '#3d5441', '#4d4843', '#6b4228', '#334d5c'].map(
+    (c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.88 })
+  );
+  const houseWinMat = new THREE.MeshStandardMaterial({
+    color: '#2e3c44',
+    emissive: '#ffcf70',
+    emissiveIntensity: 0.08,
+    roughness: 0.3,
+  });
+  facadeMats.push(houseWinMat);
+
+  const unitBox = new THREE.BoxGeometry(1, 1, 1);
+  const unitRoof = new THREE.ConeGeometry(0.78, 1, 4);
+  unitRoof.rotateY(Math.PI * 0.25);
+  const winGeo = new THREE.PlaneGeometry(1.15, 1.2);
+
+  const addCottage = (hx: number, hz: number, rotY: number) => {
+    if (!isClear(hx, hz, 12)) return;
+    if (Math.hypot(hx - pondX, hz - pondZ) < pondR + 18) return;
+    const cg = new THREE.Group();
+    cg.position.set(hx, 0, hz);
+    cg.rotation.y = rotY;
+    const w = 7.4 + rng() * 2.6;
+    const d = 6.2 + rng() * 2.2;
+    const h = 3.1 + rng() * 0.9;
+    const rh = 2.5 + rng() * 0.8;
+    const body = new THREE.Mesh(unitBox, wallMats[Math.floor(rng() * wallMats.length)]);
+    body.scale.set(w, h, d);
+    body.position.y = h * 0.5 - 0.15;
+    const roof = new THREE.Mesh(unitRoof, roofMats[Math.floor(rng() * roofMats.length)]);
+    roof.scale.set(w, rh, d);
+    roof.position.y = h + rh * 0.5 - 0.15;
+    const chim = new THREE.Mesh(unitBox, roofMats[0]);
+    chim.scale.set(0.65, 1.4, 0.65);
+    chim.position.set(w * 0.2, h + 1.6, d * 0.15);
+    cg.add(body, roof, chim);
+    for (const sz of [-1, 1]) {
+      for (const ox of [-w * 0.24, w * 0.24]) {
+        const win = new THREE.Mesh(winGeo, houseWinMat);
+        win.position.set(ox, h * 0.52, sz * (d * 0.5 + 0.03));
+        if (sz < 0) win.rotation.y = Math.PI;
+        cg.add(win);
+      }
+    }
+    const fw = w + 5.5;
+    const fd = d + 6.5;
+    for (const sz of [-1, 1]) {
+      const f = new THREE.Mesh(unitBox, woodMat);
+      f.scale.set(fw, 1.1, 0.14);
+      f.position.set(0, 0.4, sz * fd * 0.5);
+      cg.add(f);
+    }
+    for (const sx of [-1, 1]) {
+      const f = new THREE.Mesh(unitBox, woodMat);
+      f.scale.set(0.14, 1.1, fd);
+      f.position.set(sx * fw * 0.5, 0.4, 0);
+      cg.add(f);
+    }
+    chunks.addAt(hx, hz, cg);
+  };
+
+  for (let i = 0; i < 6; i++) {
+    const cz = 670 + i * 92;
+    addCottage(2340, cz, Math.PI * 0.5);
+    addCottage(2628, cz, -Math.PI * 0.5);
+    addCottage(2236, cz + 18, -Math.PI * 0.5);
+    addCottage(2734, cz - 14, Math.PI * 0.5);
+  }
+  for (const cx of [2355, 2440, 2530, 2615]) {
+    addCottage(cx, 530, 0);
+    addCottage(cx, 1185, Math.PI);
+  }
+
+  // Water tower (2405, 695)
+  const wt = new THREE.Group();
+  wt.position.set(2405, 0, 695);
+  const wtBase = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 3.3, 12.5, 10), new THREE.MeshStandardMaterial({ color: '#9e533c', roughness: 0.9 }));
+  wtBase.position.y = 6.1;
+  const wtTank = new THREE.Mesh(new THREE.CylinderGeometry(3.8, 3.5, 4.6, 12), new THREE.MeshStandardMaterial({ color: '#b5a892', roughness: 0.85 }));
+  wtTank.position.y = 14.4;
+  const wtRoof = new THREE.Mesh(new THREE.ConeGeometry(4.3, 3.4, 12), roofMats[1]);
+  wtRoof.position.y = 18.4;
+  wt.add(wtBase, wtTank, wtRoof);
+  chunks.addAt(2405, 695, wt);
+
+  // Wooden village chapel with golden cupola (2568, 700)
+  const ch = new THREE.Group();
+  ch.position.set(2568, 0, 700);
+  const chBody = new THREE.Mesh(new THREE.BoxGeometry(7.2, 5.2, 7.2), wallMats[0]);
+  chBody.position.y = 2.45;
+  const chTent = new THREE.Mesh(new THREE.ConeGeometry(5.6, 6.2, 4), roofMats[2]);
+  chTent.rotation.y = Math.PI * 0.25;
+  chTent.position.y = 8.1;
+  const chDome = new THREE.Mesh(new THREE.SphereGeometry(1.15, 12, 10), new THREE.MeshStandardMaterial({ color: '#e2b842', roughness: 0.26, metalness: 0.85 }));
+  chDome.position.y = 11.7;
+  const chCross = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.5, 0.14), new THREE.MeshStandardMaterial({ color: '#f0ca54', metalness: 0.9, roughness: 0.2 }));
+  chCross.position.y = 13.3;
+  ch.add(chBody, chTent, chDome, chCross);
+  chunks.addAt(2568, 700, ch);
+
+  // Selmag grocery store (2378, 1045)
+  const sm = new THREE.Group();
+  sm.position.set(2378, 0, 1045);
+  const smBody = new THREE.Mesh(new THREE.BoxGeometry(13, 4.0, 8.2), wallMats[4]);
+  smBody.position.y = 1.85;
+  const smRoof = new THREE.Mesh(new THREE.BoxGeometry(13.8, 0.8, 9.0), roofMats[4]);
+  smRoof.position.y = 4.2;
+  const smTex = makeSignTexture('СЕЛЬМАГ', 'ПРОДУКТЫ · ХЛЕБ · МОЛОКО', '#24523a', '#fff6d6', '#e0a938', 320, 100);
+  extraTextures.push(smTex);
+  const smSign = new THREE.Mesh(new THREE.PlaneGeometry(5.8, 1.45), new THREE.MeshBasicMaterial({ map: smTex }));
+  smSign.position.set(0, 3.4, -4.16);
+  smSign.rotation.y = Math.PI;
+  sm.add(smBody, smRoof, smSign);
+  chunks.addAt(2378, 1045, sm);
+
+  // Village well near pond (2485, 972)
+  const well = new THREE.Group();
+  well.position.set(2485, 0, 972);
+  const wBox = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.1, 1.8), woodMat);
+  wBox.position.y = 0.45;
+  const wPostL = new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.8, 0.18), woodMat);
+  wPostL.position.set(-0.85, 1.3, 0);
+  const wPostR = wPostL.clone();
+  wPostR.position.x = 0.85;
+  const wRoof = new THREE.Mesh(new THREE.ConeGeometry(1.6, 1.1, 4), roofMats[0]);
+  wRoof.rotation.y = Math.PI * 0.25;
+  wRoof.position.y = 3.1;
+  well.add(wBox, wPostL, wPostR, wRoof);
+  chunks.addAt(2485, 972, well);
+
+  // Village entrance sign boards «д. ЛУГОВАЯ»
+  const vilSignTex = makeSignTexture('д. ЛУГОВАЯ', 'КАРНАПУРСКИЙ РАЙОН', '#f4f4f0', '#161a1d', '#161a1d', 320, 110);
+  extraTextures.push(vilSignTex);
+  const vilSignMat = new THREE.MeshBasicMaterial({ map: vilSignTex, side: THREE.DoubleSide });
+  for (const [sx, sz, ry] of [
+    [2658, 1244, 0],
+    [2312, 1244, Math.PI],
+  ] as const) {
+    const sg = new THREE.Group();
+    sg.position.set(sx, 0, sz);
+    sg.rotation.y = ry;
+    const p1 = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 3.0, 6), poleMat);
+    p1.position.set(-1.3, 1.4, 0);
+    const p2 = p1.clone();
+    p2.position.x = 1.3;
+    const brd = new THREE.Mesh(new THREE.PlaneGeometry(3.8, 1.25), vilSignMat);
+    brd.position.set(0, 2.45, 0);
+    sg.add(p1, p2, brd);
+    chunks.addAt(sx, sz, sg);
+  }
+
+  // Instanced birch & pine trees (2 draw calls!)
+  const treeCoords: { x: number; z: number; s: number }[] = [];
+  for (let i = 0; i < 42; i++) {
+    const tx = xStart + 60 + rng() * (hwLen - 120);
+    const tz = zCenter + 22 + rng() * 14;
+    if (Math.hypot(tx - 1520, tz - 1344) > 32) treeCoords.push({ x: tx, z: tz, s: 0.85 + rng() * 0.5 });
+  }
+  for (let tries = 0; tries < 220 && treeCoords.length < 105; tries++) {
+    const tx = 2160 + rng() * 650;
+    const tz = 480 + rng() * 780;
+    if (!isClear(tx, tz, 9)) continue;
+    if (Math.hypot(tx - pondX, tz - pondZ) < pondR + 10) continue;
+    treeCoords.push({ x: tx, z: tz, s: 0.85 + rng() * 0.55 });
+  }
+  const nTrees = treeCoords.length;
+  const birchTrunkMat = new THREE.MeshStandardMaterial({ color: '#d8d4ca', roughness: 0.92 });
+  const birchCrownMat = new THREE.MeshStandardMaterial({ color: '#4d7d3a', roughness: 0.94 });
+  const tInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.18, 0.28, 5.2, 6), birchTrunkMat, nTrees);
+  const cInst = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(2.8, 0), birchCrownMat, nTrees);
+  for (let i = 0; i < nTrees; i++) {
+    const tc = treeCoords[i];
+    dummy.position.set(tc.x, 2.5 * tc.s - 0.1, tc.z);
+    dummy.rotation.set(0, rng() * Math.PI * 2, 0);
+    dummy.scale.set(tc.s, tc.s, tc.s);
+    dummy.updateMatrix();
+    tInst.setMatrixAt(i, dummy.matrix);
+    dummy.position.set(tc.x, 6.2 * tc.s, tc.z);
+    dummy.scale.set(tc.s, tc.s * 1.15, tc.s);
+    dummy.updateMatrix();
+    cInst.setMatrixAt(i, dummy.matrix);
+  }
+  tInst.instanceMatrix.needsUpdate = true;
+  cInst.instanceMatrix.needsUpdate = true;
+  root.add(tInst, cInst);
+
+  return vehicles;
+}
+
 function buildForestDistrict(
   root: THREE.Group,
   chunks: ChunkGrid,
@@ -3619,6 +4138,10 @@ export async function buildSharedWorldAsync(
     // Keep procedural buildings & trees clear of Вокзал Карнапур & both drivable depot yards / exit tracks
     if (x > WORLD_LANDMARKS.stationX - 30 && x < WORLD_LANDMARKS.stationX + 36 && Math.abs(z) < 54) return false;
     if (network?.isInsideDepot(x, z, Math.max(4, minDist * 0.7))) return false;
+    // Keep clear of 4-lane М-4 highway, gas station «Восточная», and д. Луговая central pond
+    if (x > HIGHWAY_CORRIDOR.xStart - 30 && x < HIGHWAY_CORRIDOR.xEnd + 30 && Math.abs(z - HIGHWAY_CORRIDOR.zCenter) < HIGHWAY_CORRIDOR.halfWidth + 8) return false;
+    if (Math.hypot(x - 1520, z - 1344) < 30) return false;
+    if (Math.hypot(x - VILLAGE_CENTER.pondX, z - VILLAGE_CENTER.pondZ) < VILLAGE_CENTER.pondR + 10) return false;
     return true;
   };
 
@@ -3626,6 +4149,7 @@ export async function buildSharedWorldAsync(
   onProgress?.(0.6, 'Высаживаем Сосновый лес (маршрут №12)…');
   await yieldFrame();
   buildForestDistrict(root, chunks, tex, rng, waterMeshes, isClear);
+  const highwayVehicles = buildHighwayAndVillageDistrict(root, chunks, tex, rng, waterMeshes, lampBulbMat, facadeMats, extraTextures, isClear);
 
   // 8. Gritty Karnapur buildings with 3D balconies, awnings, parapets, rooftop Sintex tanks & signs!
   const roofMat = new THREE.MeshStandardMaterial({ color: '#454038', roughness: 0.94 });
@@ -3758,7 +4282,9 @@ export async function buildSharedWorldAsync(
         smp.surface === 'bridge' ||
         smp.surface === 'canal_bridge' ||
         smp.surface === 'grass' ||
-        smp.zone === 'forest'
+        smp.zone === 'forest' ||
+        smp.zone === 'highway' ||
+        smp.zone === 'village'
       ) {
         continue;
       }
@@ -4126,6 +4652,13 @@ export async function buildSharedWorldAsync(
         dg.leftPivot.rotation.y = openAng;
         dg.rightPivot.rotation.y = -openAng;
         dg.lampMat.color.set(dg.progress > 0.82 ? '#45e078' : dg.progress > 0.08 ? '#ffaa22' : '#d43b24');
+      }
+      // Animate 4-lane М-4 highway traffic smoothly between xStart and xEnd
+      for (const hv of highwayVehicles) {
+        hv.x += hv.speed * dt;
+        if (hv.speed > 0 && hv.x > HIGHWAY_CORRIDOR.xEnd - 25) hv.x = HIGHWAY_CORRIDOR.xStart + 25;
+        else if (hv.speed < 0 && hv.x < HIGHWAY_CORRIDOR.xStart + 25) hv.x = HIGHWAY_CORRIDOR.xEnd - 25;
+        hv.group.position.x = hv.x;
       }
       if (cameraPos) {
         chunks.updateVisibility(cameraPos.x, cameraPos.z, 640);

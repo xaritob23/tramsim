@@ -11,7 +11,7 @@ import type {
   TramSpec,
   WeatherId,
 } from '../types';
-import { CANAL_BRIDGE, FOREST_LAKE, MAIN_BRIDGE, ROUTE_ORDER, ROUTE_SPECS } from '../sim/routes';
+import { CANAL_BRIDGE, FOREST_LAKE, HIGHWAY_CORRIDOR, MAIN_BRIDGE, ROUTE_ORDER, ROUTE_SPECS, VILLAGE_CENTER } from '../sim/routes';
 import { TRAM_ORDER, TRAM_SPECS } from '../sim/trams';
 import {
   BUILT_IN_LIVERIES,
@@ -134,6 +134,7 @@ export class SimUI {
   private camBtnCycle = document.getElementById('cam-btn-cycle')!;
   private freeCamHint = document.getElementById('free-cam-hint')!;
   private freeCamSpeedEl = document.getElementById('free-cam-speed')!;
+  private freeCamFovEl = document.getElementById('free-cam-fov')!;
   private btnPreviewDoors = document.getElementById('btn-preview-doors')!;
   private btnPreviewLivery = document.getElementById('btn-preview-livery')!;
   private btnPreviewDirty = document.getElementById('btn-preview-dirty')!;
@@ -242,14 +243,15 @@ export class SimUI {
       btn.className = 'select-card';
       btn.dataset.route = id;
       const isForest = Boolean(r.isSingleTrack);
+      const isHighway = r.id === 'route31';
       const tagsHtml = r.badges
         .map(
           (b, i) =>
-            `<span class="tag ${i === 0 && isForest ? 'forest' : i === 0 && r.hasBridge ? 'accent' : ''}">${b}</span>`
+            `<span class="tag ${i === 0 && isForest ? 'forest' : i === 0 && isHighway ? 'highway' : i === 0 && r.hasBridge ? 'accent' : ''}">${b}</span>`
         )
         .join('');
       btn.innerHTML = `
-        <div class="route-num-pill ${isForest ? 'forest' : r.hasBridge ? 'bridge' : ''}">№${r.number}</div>
+        <div class="route-num-pill ${isForest ? 'forest' : isHighway ? 'highway' : r.hasBridge ? 'bridge' : ''}">№${r.number}</div>
         <div class="card-body">
           <div class="card-top">
             <span class="card-title">${r.name}</span>
@@ -617,6 +619,10 @@ export class SimUI {
 
   public setFreeCamSpeed(speedMs: number): void {
     this.freeCamSpeedEl.textContent = String(Math.round(speedMs));
+  }
+
+  public setFreeCamFov(fovDeg: number): void {
+    this.freeCamFovEl.textContent = `${Math.round(fovDeg)}°`;
   }
 
   /** Immediately reflects active camera button in both HUD strip and menu toggle */
@@ -1198,6 +1204,33 @@ export class SimUI {
     ctx.beginPath();
     ctx.arc(lakeX, lakeY, lakeR, 0, Math.PI * 2);
     ctx.fill();
+
+    // Suburban М-4 4-lane highway band & д. Луговая meadow + pond
+    const [vx0, vy0] = this.toMap(2140, 480);
+    const [vx1, vy1] = this.toMap(2820, 1295);
+    ctx.fillStyle = 'rgba(132, 138, 66, 0.28)';
+    ctx.fillRect(Math.min(vx0, vx1), Math.min(vy0, vy1), Math.abs(vx1 - vx0), Math.abs(vy1 - vy0));
+    const [vpX, vpY] = this.toMap(VILLAGE_CENTER.pondX, VILLAGE_CENTER.pondZ);
+    ctx.fillStyle = 'rgba(54, 130, 146, 0.68)';
+    ctx.beginPath();
+    ctx.arc(vpX, vpY, Math.max(2.5, VILLAGE_CENTER.pondR * this.mapBounds.scale), 0, Math.PI * 2);
+    ctx.fill();
+    const [hx0, hy0] = this.toMap(HIGHWAY_CORRIDOR.xStart, HIGHWAY_CORRIDOR.zCenter);
+    const [hx1, hy1] = this.toMap(HIGHWAY_CORRIDOR.xEnd, HIGHWAY_CORRIDOR.zCenter);
+    ctx.strokeStyle = 'rgba(110, 114, 118, 0.85)';
+    ctx.lineWidth = Math.max(3, HIGHWAY_CORRIDOR.halfWidth * 2 * this.mapBounds.scale);
+    ctx.beginPath();
+    ctx.moveTo(hx0, hy0);
+    ctx.lineTo(hx1, hy1);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(244, 198, 92, 0.75)';
+    ctx.lineWidth = 0.9;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(hx0, hy0);
+    ctx.lineTo(hx1, hy1);
+    ctx.stroke();
+    ctx.setLineDash([]);
 
     const [cx0, cy0] = this.toMap(CANAL_BRIDGE.canalStartX, CANAL_BRIDGE.centerZ - CANAL_BRIDGE.canalHalfWidth);
     const [, cy1] = this.toMap(CANAL_BRIDGE.canalStartX, CANAL_BRIDGE.centerZ + CANAL_BRIDGE.canalHalfWidth);

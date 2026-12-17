@@ -155,6 +155,7 @@ class KarnapurTramSim {
   private freeCamYaw = 0;
   private freeCamPitch = -0.15;
   private freeCamSpeed = 24;
+  private freeCamFov = 62;
   private hudHidden = false;
   private freeX = 0;
   private freeY = 0;
@@ -622,7 +623,7 @@ class KarnapurTramSim {
 
     this.network = buildSharedTramNetwork();
     this.routeBundles = this.network.bundles;
-    this.ui.setLoading(true, 0.1, 'Сформировано 6 маршрутов, 8 узлов и 3 моста…');
+    this.ui.setLoading(true, 0.1, 'Сформировано 7 маршрутов, 9 узлов, шоссе и 3 моста…');
     await yieldFrame();
 
     this.world = await buildSharedWorldAsync(
@@ -1051,8 +1052,8 @@ class KarnapurTramSim {
     }
     const fx = -Math.sin(this.freeYaw);
     const fz = -Math.cos(this.freeYaw);
-    let nx = THREE.MathUtils.clamp(this.freeX + fx * this.freeSpeed * cdt, -2850, 2150);
-    let nz = THREE.MathUtils.clamp(this.freeZ + fz * this.freeSpeed * cdt, -1750, 1750);
+    let nx = THREE.MathUtils.clamp(this.freeX + fx * this.freeSpeed * cdt, -2850, 3150);
+    let nz = THREE.MathUtils.clamp(this.freeZ + fz * this.freeSpeed * cdt, -1850, 1950);
 
     const brHalf = MAIN_BRIDGE.deckWidth * 0.5 - 1.4;
     let nearestBz: number = RIVER_BRIDGE_ZS[0];
@@ -1257,6 +1258,7 @@ class KarnapurTramSim {
     this.input.setFreeCamMode(true);
     this.ui.syncCamera('free', isService);
     this.ui.setFreeCamSpeed(this.freeCamSpeed);
+    this.ui.setFreeCamFov(this.freeCamFov);
     if (this.state && this.physics) {
       this.physics.setAlert(this.state, 'Свободная камера [F] · WASD / Q / E / Shift', 'info', 2.0, true);
     }
@@ -1839,15 +1841,32 @@ class KarnapurTramSim {
         this.freeCamYaw -= drag.dx * 0.0052;
         this.freeCamPitch = THREE.MathUtils.clamp(this.freeCamPitch - drag.dy * 0.0048, -1.48, 1.48);
       }
+      const keys = this.input.keysDown;
+      const shiftHeld = keys.has('ShiftLeft') || keys.has('ShiftRight');
       if (drag.wheel !== 0) {
-        this.freeCamSpeed = THREE.MathUtils.clamp(this.freeCamSpeed * (drag.wheel < 0 ? 1.16 : 0.86), 8, 95);
-        this.ui.setFreeCamSpeed(this.freeCamSpeed);
+        if (shiftHeld) {
+          // Shift + wheel adjusts free-camera FOV (scroll up zooms in / narrower FOV)
+          this.freeCamFov = THREE.MathUtils.clamp(this.freeCamFov + (drag.wheel < 0 ? -3 : 3), 18, 110);
+          this.ui.setFreeCamFov(this.freeCamFov);
+        } else {
+          this.freeCamSpeed = THREE.MathUtils.clamp(this.freeCamSpeed * (drag.wheel < 0 ? 1.16 : 0.86), 8, 120);
+          this.ui.setFreeCamSpeed(this.freeCamSpeed);
+        }
+      }
+      // Keyboard FOV adjustment: - / [ zoom in (narrower), + / = / ] widen, Backspace resets to 62°
+      const fovDir =
+        (keys.has('Equal') || keys.has('NumpadAdd') || keys.has('BracketRight') ? 1 : 0) -
+        (keys.has('Minus') || keys.has('NumpadSubtract') || keys.has('BracketLeft') ? 1 : 0);
+      if (fovDir !== 0) {
+        this.freeCamFov = THREE.MathUtils.clamp(this.freeCamFov + fovDir * dt * 42, 18, 110);
+        this.ui.setFreeCamFov(this.freeCamFov);
+      } else if (keys.has('Backspace') && Math.abs(this.freeCamFov - 62) > 0.1) {
+        this.freeCamFov = 62;
+        this.ui.setFreeCamFov(this.freeCamFov);
       }
 
       this._euler.set(this.freeCamPitch, this.freeCamYaw, 0, 'YXZ');
       this.camera.quaternion.setFromEuler(this._euler);
-
-      const keys = this.input.keysDown;
       const moveFwd =
         (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) -
         (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
@@ -1872,15 +1891,15 @@ class KarnapurTramSim {
       this.freeCamVel.lerp(wish, damp);
       this.freeCamPos.addScaledVector(this.freeCamVel, dt);
 
-      // Keep inside expanded Grand Karnapur + forest world bounds & safely above ground
-      this.freeCamPos.x = THREE.MathUtils.clamp(this.freeCamPos.x, -3050, 2450);
-      this.freeCamPos.z = THREE.MathUtils.clamp(this.freeCamPos.z, -1950, 1950);
+      // Keep inside expanded Grand Karnapur + forest + highway/village world bounds & safely above ground
+      this.freeCamPos.x = THREE.MathUtils.clamp(this.freeCamPos.x, -3050, 3220);
+      this.freeCamPos.z = THREE.MathUtils.clamp(this.freeCamPos.z, -1950, 2050);
       const minY = Math.max(0.65, getForestElevation(this.freeCamPos.x, this.freeCamPos.z) + 0.65);
-      this.freeCamPos.y = THREE.MathUtils.clamp(this.freeCamPos.y, minY, 320);
+      this.freeCamPos.y = THREE.MathUtils.clamp(this.freeCamPos.y, minY, 340);
       this.camera.position.copy(this.freeCamPos);
 
-      if (Math.abs(this.camera.fov - 62) > 0.2) {
-        this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, 62, Math.min(1, dt * 6));
+      if (Math.abs(this.camera.fov - this.freeCamFov) > 0.08) {
+        this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, this.freeCamFov, Math.min(1, dt * 11));
         this.camera.updateProjectionMatrix();
       }
       return;

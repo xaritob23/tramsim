@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { TramLivery, TramSpec } from '../types';
 import {
+  applyBodyLiveryUVs,
   buildDirtyWindshieldTexture,
   buildLiverySideTexture,
   buildWeatheredPanelTexture,
@@ -276,10 +277,60 @@ function buildStkPantograph(roofBaseY: number, zPos: number, isDirty: boolean): 
   };
 }
 
+type V3 = [number, number, number];
+
 /**
- * Builds the original fictional СТК-002 (Карнапурский трамвайный завод, 2008)
- * in either gleaming clean factory finish or heavily weathered monsoon-dirty finish,
- * with full support for custom player liveries & animated 3D crank-arm plug-slide doors!
+ * Builds a watertight 8-vertex hexahedral prism (12 triangles, outward-facing normals,
+ * non-shared per-face vertices for crisp flat shading & clean UV projection).
+ * `f` = 4 corners in CCW order when viewed from outside the front face: [BL, BR, TR, TL].
+ * `b` = matching 4 corners of the opposite (back/inner) face: [BL, BR, TR, TL].
+ */
+function makeHexPrismGeo(f: [V3, V3, V3, V3], b: [V3, V3, V3, V3]): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const pushQuad = (p0: V3, p1: V3, p2: V3, p3: V3) => {
+    positions.push(...p0, ...p1, ...p2, ...p0, ...p2, ...p3);
+  };
+  // 6 outward faces
+  pushQuad(f[0], f[1], f[2], f[3]); // front
+  pushQuad(b[1], b[0], b[3], b[2]); // back
+  pushQuad(b[0], f[0], f[3], b[3]); // left
+  pushQuad(f[1], b[1], b[2], f[2]); // right
+  pushQuad(f[3], f[2], b[2], b[3]); // top
+  pushQuad(b[0], b[1], f[1], f[0]); // bottom
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.computeVertexNormals();
+  // Ensure winding is strictly outward via signed volume check (flips cleanly for mirrored dir = ±1!)
+  const pos = geo.getAttribute('position');
+  let vol6 = 0;
+  for (let i = 0; i < pos.count; i += 3) {
+    const ax = pos.getX(i), ay = pos.getY(i), az = pos.getZ(i);
+    const bx = pos.getX(i + 1), by = pos.getY(i + 1), bz = pos.getZ(i + 1);
+    const cx = pos.getX(i + 2), cy = pos.getY(i + 2), cz = pos.getZ(i + 2);
+    vol6 += ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx);
+  }
+  if (vol6 < 0) {
+    for (let i = 0; i < pos.count; i += 3) {
+      const tx = pos.getX(i + 1), ty = pos.getY(i + 1), tz = pos.getZ(i + 1);
+      pos.setXYZ(i + 1, pos.getX(i + 2), pos.getY(i + 2), pos.getZ(i + 2));
+      pos.setXYZ(i + 2, tx, ty, tz);
+    }
+    pos.needsUpdate = true;
+    geo.computeVertexNormals();
+  }
+  const uvs = new Float32Array(pos.count * 2);
+  for (let i = 0; i < pos.count; i += 6) {
+    uvs.set([0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1], i * 2);
+  }
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  return geo;
+}
+
+/**
+ * Builds the reworked watertight fictional СТК-002 (Карнапурский трамвайный завод, 2008)
+ * with zero shell/mask/roof/door gaps, 3 plug-slide doors (1+2+2) strictly clear of both
+ * bogies (z = ±4.30 m), metric body-space livery UVs, and front + rear fleet number plates!
  */
 export function buildStk002(
   spec: TramSpec,
@@ -297,14 +348,31 @@ export function buildStk002(
   const fleetNum = (livery.fleetNumber || spec.fleetNumbers[0] || (isDirty ? '014' : '002')).trim();
 
   const group = new THREE.Group();
-  const hL = BODY_L * 0.5; // 7.8 m
+  const hL = BODY_L * 0.5; // 7.80 m
+  const wallLen = 14.1; // main flat body spans z ∈ [-7.05, +7.05]
+  const zMin = -wallLen * 0.5; // -7.05 m
+  const zMax = wallLen * 0.5; // +7.05 m
+  const bogieZ = 4.3; // matches getBogieOffsets = [3.5, 12.1] (7.8 ± 4.3)
+  const archHalfL = 1.24; // bogie wheel-arch envelope z ∈ [±4.30 - 1.24, ±4.30 + 1.24]
 
-  // Build procedural painted livery + optional dirt textures (registered in routeTextures for clean disposal!)
+  const mapLowerUV = (mesh: THREE.Mesh, ox?: number, oy?: number, oz?: number) => {
+    applyBodyLiveryUVs(mesh, {
+      yMin: FLOOR_Y,
+      yMax: WAIST_Y,
+      carLength: BODY_L,
+      carWidth: BODY_W,
+      pattern: livery.pattern,
+      offsetX: ox,
+      offsetY: oy,
+      offsetZ: oz,
+    });
+  };
+
+  // Procedural painted livery + optional dirt textures (registered in routeTextures for clean disposal)
   const sideTex = buildLiverySideTexture(livery, isDirty, isDirty ? 719 : 202, 4);
   const upperTex = buildWeatheredPanelTexture(livery.secondary, isDirty, 'upper', isDirty ? 821 : 303, 4);
   const roofTex = buildWeatheredPanelTexture(livery.roof, isDirty, 'roof', isDirty ? 911 : 404, 4);
-  const noseTex = buildWeatheredPanelTexture(livery.primary, isDirty, 'nose', isDirty ? 613 : 505, 4);
-  routeTextures.push(sideTex, upperTex, roofTex, noseTex);
+  routeTextures.push(sideTex, upperTex, roofTex);
 
   const lowerPaintMat = new THREE.MeshStandardMaterial({
     color: '#ffffff',
@@ -317,12 +385,6 @@ export function buildStk002(
     map: upperTex,
     roughness: isDirty ? 0.78 : 0.32,
     metalness: isDirty ? 0.1 : 0.28,
-  });
-  const nosePaintMat = new THREE.MeshStandardMaterial({
-    color: '#ffffff',
-    map: noseTex,
-    roughness: isDirty ? 0.88 : 0.3,
-    metalness: isDirty ? 0.08 : 0.34,
   });
   const stripeMat = new THREE.MeshStandardMaterial({
     color: isDirty ? new THREE.Color(livery.stripe).lerp(new THREE.Color('#5a4630'), 0.42) : livery.stripe,
@@ -372,156 +434,164 @@ export function buildStk002(
         depthWrite: false,
       });
 
-  // === 1. UNDERFRAME CHASSIS, LOW FLOOR & FLARED WHEEL-ARCH SKIRTS ===
-  const chassis = new THREE.Mesh(new THREE.BoxGeometry(BODY_W - 0.12, 0.22, BODY_L - 0.8), skirtMat);
-  chassis.position.set(0, FLOOR_Y - 0.08, 0);
+  // === 1. FULL-WIDTH UNDERFRAME CHASSIS & BOGIE WHEEL-ARCH SHROUDS ===
+  const chassis = new THREE.Mesh(new THREE.BoxGeometry(BODY_W - 0.02, 0.14, wallLen + 0.06), skirtMat);
+  chassis.position.set(0, FLOOR_Y - 0.04, 0);
   chassis.castShadow = isPlayer;
   group.add(chassis);
 
-  // Subtle heavy matte mud-splash skirt plates along both sides (extra visible on dirty variant!)
+  // Dark inner backing inside wheel arches so bogies sit in clean enclosed wells (never see-through)
   for (const sx of [-1, 1]) {
-    const skirt = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.22, BODY_L - 1.5), skirtMat);
-    skirt.position.set(sx * (HALF_W - 0.015), 0.38, 0);
-    group.add(skirt);
-
-    // Signature angular trapezoidal flared wheel-arch fender shrouds around bogies (z = ±4.55)
-    for (const bz of [-4.55, 4.55]) {
-      const archTop = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.14, 2.55), skirtMat);
-      archTop.position.set(sx * (HALF_W + 0.015), 0.68, bz);
+    for (const bz of [-bogieZ, bogieZ]) {
+      const archTop = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.1, archHalfL * 2), skirtMat);
+      archTop.position.set(sx * (HALF_W + 0.008), 0.66, bz);
       group.add(archTop);
       for (const ez of [-1, 1]) {
-        const bevel = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.42, 0.18), skirtMat);
-        bevel.position.set(sx * (HALF_W + 0.012), 0.49, bz + ez * 1.32);
-        bevel.rotation.x = ez * -0.46;
-        group.add(bevel);
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.34, 0.1), skirtMat);
+        leg.position.set(sx * (HALF_W + 0.008), 0.5, bz + ez * (archHalfL - 0.02));
+        leg.rotation.x = ez * -0.22;
+        group.add(leg);
       }
     }
   }
 
-  // === 2. MAIN SIDEWALLS (LEFT CONTINUOUS, RIGHT WITH 3 WIDE PLUG-SLIDE DOORWAYS) ===
-  const lowerH = WAIST_Y - FLOOR_Y;
-  const winH = WIN_TOP_Y - WAIST_Y;
-  const upperH = ROOF_Y - WIN_TOP_Y;
-  const wallLen = BODY_L - 1.8; // 13.8 m main body between raked front/rear masks
+  // === 2. MAIN SIDEWALLS (LEFT CONTINUOUS, RIGHT WITH 3 DOORS 1+2+2 CLEAR OF BOGIES) ===
+  const lowerH = WAIST_Y - FLOOR_Y; // 0.74 m
+  const winH = WIN_TOP_Y - WAIST_Y; // 1.20 m
+  const upperH = ROOF_Y - WIN_TOP_Y; // 0.50 m
+  const wallT = 0.095;
 
-  // Left solid lower sidewall (UV mapped directly to sideTex!)
-  const leftLower = new THREE.Mesh(new THREE.BoxGeometry(0.09, lowerH, wallLen), lowerPaintMat);
-  leftLower.position.set(-HALF_W + 0.045, FLOOR_Y + lowerH * 0.5, 0);
+  // Left continuous lower sidewall + skirt + waist stripe + upper cantrail (overlaps ±0.02 m vertically!)
+  const leftSkirt = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.16, wallLen + 0.04), skirtMat);
+  leftSkirt.position.set(-HALF_W + 0.025, 0.39, 0);
+  group.add(leftSkirt);
+
+  const leftLower = new THREE.Mesh(new THREE.BoxGeometry(wallT, lowerH + 0.02, wallLen + 0.04), lowerPaintMat);
+  leftLower.position.set(-HALF_W + wallT * 0.5, FLOOR_Y + lowerH * 0.5, 0);
+  mapLowerUV(leftLower);
   leftLower.castShadow = isPlayer;
   group.add(leftLower);
 
-  // Left crisp raised accent waist-rail moulding
-  const leftStripe = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.085, wallLen + 0.04), stripeMat);
-  leftStripe.position.set(-HALF_W - 0.004, WAIST_Y - 0.09, 0);
+  const leftStripe = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.075, wallLen + 0.04), stripeMat);
+  leftStripe.position.set(-HALF_W - 0.003, WAIST_Y - 0.08, 0);
   group.add(leftStripe);
 
-  // Left upper cantrail frieze
-  const leftUpper = new THREE.Mesh(new THREE.BoxGeometry(0.095, upperH, wallLen), upperPaintMat);
-  leftUpper.position.set(-HALF_W + 0.047, WIN_TOP_Y + upperH * 0.5, 0);
+  const leftUpper = new THREE.Mesh(new THREE.BoxGeometry(wallT + 0.01, upperH + 0.04, wallLen + 0.04), upperPaintMat);
+  leftUpper.position.set(-HALF_W + (wallT + 0.01) * 0.5, WIN_TOP_Y + upperH * 0.5 + 0.01, 0);
   group.add(leftUpper);
 
-  // Left continuous panoramic dark-bonded glazing strip + chamfered slim pillars
-  const leftGlass = new THREE.Mesh(new THREE.BoxGeometry(0.025, winH - 0.02, wallLen - 0.16), glassMat);
-  leftGlass.position.set(-HALF_W + 0.035, WAIST_Y + winH * 0.5, 0);
+  // Left full-height flush glazing (overlaps top & bottom frames by 0.04 m -> zero gap!)
+  const leftGlass = new THREE.Mesh(new THREE.BoxGeometry(0.024, winH + 0.06, wallLen + 0.02), glassMat);
+  leftGlass.position.set(-HALF_W + 0.032, WAIST_Y + winH * 0.5, 0);
   group.add(leftGlass);
-  const pillarZs = [-6.82, -5.1, -3.35, -1.6, 0.15, 1.9, 3.65, 5.4, 6.82];
+
+  // Strictly vertical bonded pillars (end pillars at ±6.96 seal tightly into front/rear mask A-pillars!)
+  const pillarZs = [-6.96, -5.25, -3.45, -1.7, 0.0, 1.7, 3.45, 5.25, 6.96];
   for (let i = 0; i < pillarZs.length; i++) {
-    const pw = i === 0 || i === pillarZs.length - 1 ? 0.22 : 0.095;
+    const isEnd = i === 0 || i === pillarZs.length - 1;
     const pil = new THREE.Mesh(
-      new THREE.BoxGeometry(0.075, winH, pw),
-      i === 0 || i === pillarZs.length - 1 ? upperPaintMat : darkTrimMat
+      new THREE.BoxGeometry(wallT, winH + 0.06, isEnd ? 0.2 : 0.095),
+      darkTrimMat
     );
-    pil.position.set(-HALF_W + 0.055, WAIST_Y + winH * 0.5, pillarZs[i]);
-    // Signature forward-angled front pillar & rear-angled rear quarter pillar!
-    if (i === 0) pil.rotation.x = 0.14;
-    if (i === pillarZs.length - 1) pil.rotation.x = -0.14;
+    pil.position.set(-HALF_W + wallT * 0.5, WAIST_Y + winH * 0.5, pillarZs[i]);
     group.add(pil);
   }
-  // Left window sill & header dark rubber frames
-  const leftSill = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.05, wallLen), darkTrimMat);
-  leftSill.position.set(-HALF_W + 0.02, WAIST_Y + 0.015, 0);
-  const leftHead = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.055, wallLen), darkTrimMat);
-  leftHead.position.set(-HALF_W + 0.02, WIN_TOP_Y - 0.015, 0);
+  const leftSill = new THREE.Mesh(new THREE.BoxGeometry(wallT + 0.01, 0.055, wallLen + 0.04), darkTrimMat);
+  leftSill.position.set(-HALF_W + wallT * 0.5, WAIST_Y + 0.015, 0);
+  const leftHead = new THREE.Mesh(new THREE.BoxGeometry(wallT + 0.01, 0.06, wallLen + 0.04), darkTrimMat);
+  leftHead.position.set(-HALF_W + wallT * 0.5, WIN_TOP_Y - 0.015, 0);
   group.add(leftSill, leftHead);
 
-  // Right side: 3 generous double-leaf plug-slide doorways (front, center, rear)
-  const doorZs = [-4.75, 0.0, 4.75];
-  const doorW = 1.42;
-  const doorways = doorZs.map((z) => ({ z, w: doorW }));
-  const zMin = -wallLen * 0.5;
-  const zMax = wallLen * 0.5;
+  // Right side: 3 plug-slide doorways (1 front single-leaf + 2 wide center double-leaf), ALL strictly clear of bogies (z = ±4.30 ± 1.24)!
+  const doorways: { z: number; w: number; single: boolean }[] = [
+    { z: -6.3, w: 0.9, single: true },   // [-6.75, -5.85] -> 0.29 m clear of front bogie arch (-5.56)!
+    { z: -1.62, w: 1.32, single: false }, // [-2.28, -0.96] -> 0.76 m clear of front bogie arch (-3.04)!
+    { z: 1.62, w: 1.32, single: false },  // [+0.96, +2.28] -> 0.76 m clear of rear bogie arch (+3.04)!
+  ];
 
-  // Build right-side solid wall segments strictly between doorways (preserving crisp UVs across body!)
+  // Solid right-side wall segments strictly between doorways
   const segments: [number, number][] = [];
   let cursorZ = zMin;
   for (const d of doorways) {
     const a = d.z - d.w * 0.5;
-    if (a - cursorZ > 0.05) segments.push([cursorZ, a]);
+    if (a - cursorZ > 0.04) segments.push([cursorZ, a]);
     cursorZ = d.z + d.w * 0.5;
   }
-  if (zMax - cursorZ > 0.05) segments.push([cursorZ, zMax]);
+  if (zMax - cursorZ > 0.04) segments.push([cursorZ, zMax]);
 
   for (const [za, zb] of segments) {
     const sl = zb - za;
     const zm = (za + zb) * 0.5;
-    const segLow = new THREE.Mesh(new THREE.BoxGeometry(0.09, lowerH, sl), lowerPaintMat);
-    segLow.position.set(HALF_W - 0.045, FLOOR_Y + lowerH * 0.5, zm);
+    const padL = za <= zMin + 0.01 ? 0.02 : 0;
+    const padR = zb >= zMax - 0.01 ? 0.02 : 0;
+    const extLen = sl + padL + padR;
+    const extZm = zm + (padR - padL) * 0.5;
+
+    const segSkirt = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.16, extLen), skirtMat);
+    segSkirt.position.set(HALF_W - 0.025, 0.39, extZm);
+    group.add(segSkirt);
+
+    const segLow = new THREE.Mesh(new THREE.BoxGeometry(wallT, lowerH + 0.02, extLen), lowerPaintMat);
+    segLow.position.set(HALF_W - wallT * 0.5, FLOOR_Y + lowerH * 0.5, extZm);
+    mapLowerUV(segLow);
     segLow.castShadow = isPlayer;
     group.add(segLow);
 
-    const segStripe = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.085, sl), stripeMat);
-    segStripe.position.set(HALF_W + 0.004, WAIST_Y - 0.09, zm);
+    const segStripe = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.075, extLen), stripeMat);
+    segStripe.position.set(HALF_W + 0.003, WAIST_Y - 0.08, extZm);
     group.add(segStripe);
 
-    const segGlass = new THREE.Mesh(new THREE.BoxGeometry(0.025, winH - 0.02, Math.max(0.1, sl - 0.14)), glassMat);
-    segGlass.position.set(HALF_W - 0.035, WAIST_Y + winH * 0.5, zm);
+    const segGlass = new THREE.Mesh(new THREE.BoxGeometry(0.024, winH + 0.06, Math.max(0.08, sl + 0.02)), glassMat);
+    segGlass.position.set(HALF_W - 0.032, WAIST_Y + winH * 0.5, zm);
     group.add(segGlass);
 
-    const segSill = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.05, sl), darkTrimMat);
-    segSill.position.set(HALF_W - 0.02, WAIST_Y + 0.015, zm);
-    const segHead = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.055, sl), darkTrimMat);
-    segHead.position.set(HALF_W - 0.02, WIN_TOP_Y - 0.015, zm);
+    const segSill = new THREE.Mesh(new THREE.BoxGeometry(wallT + 0.01, 0.055, extLen), darkTrimMat);
+    segSill.position.set(HALF_W - wallT * 0.5, WAIST_Y + 0.015, extZm);
+    const segHead = new THREE.Mesh(new THREE.BoxGeometry(wallT + 0.01, 0.06, extLen), darkTrimMat);
+    segHead.position.set(HALF_W - wallT * 0.5, WIN_TOP_Y - 0.015, extZm);
     group.add(segSill, segHead);
 
-    // Intermediate mullions inside longer right-side window spans
-    if (sl > 2.2) {
-      const midP = new THREE.Mesh(new THREE.BoxGeometry(0.075, winH, 0.09), darkTrimMat);
-      midP.position.set(HALF_W - 0.055, WAIST_Y + winH * 0.5, zm);
-      group.add(midP);
+    // Intermediate vertical mullions inside longer right-side window spans
+    const subCount = Math.floor(sl / 1.85);
+    for (let k = 1; k < subCount + (sl > 2.2 && subCount === 1 ? 1 : 0); k++) {
+      const mz = za + (k / (subCount + (sl > 2.2 && subCount === 1 ? 1 : 0))) * sl;
+      if (mz - za > 0.35 && zb - mz > 0.35) {
+        const midP = new THREE.Mesh(new THREE.BoxGeometry(wallT, winH + 0.06, 0.095), darkTrimMat);
+        midP.position.set(HALF_W - wallT * 0.5, WAIST_Y + winH * 0.5, mz);
+        group.add(midP);
+      }
     }
-    // End portal jambs framing each doorway
-    for (const jz of [za + 0.05, zb - 0.05]) {
-      const jamb = new THREE.Mesh(new THREE.BoxGeometry(0.09, winH + lowerH, 0.09), darkTrimMat);
-      jamb.position.set(HALF_W - 0.05, FLOOR_Y + (winH + lowerH) * 0.5, jz);
-      group.add(jamb);
-    }
+    // End jambs framing every doorway & sealing the outer ends at ±7.05
+    const jambL = za <= zMin + 0.01 ? 0.16 : 0.085;
+    const jambR = zb >= zMax - 0.01 ? 0.16 : 0.085;
+    const jA = new THREE.Mesh(new THREE.BoxGeometry(wallT + 0.006, winH + lowerH + 0.06, jambL), darkTrimMat);
+    jA.position.set(HALF_W - wallT * 0.5, FLOOR_Y + (winH + lowerH) * 0.5, za + jambL * 0.5 - padL);
+    const jB = new THREE.Mesh(new THREE.BoxGeometry(wallT + 0.006, winH + lowerH + 0.06, jambR), darkTrimMat);
+    jB.position.set(HALF_W - wallT * 0.5, FLOOR_Y + (winH + lowerH) * 0.5, zb - jambR * 0.5 + padR);
+    group.add(jA, jB);
   }
 
-  // Right continuous upper cantrail frieze + recessed external overhead sliding door track bar
-  const rightUpper = new THREE.Mesh(new THREE.BoxGeometry(0.095, upperH, wallLen), upperPaintMat);
-  rightUpper.position.set(HALF_W - 0.047, WIN_TOP_Y + upperH * 0.5, 0);
-  const trackRail = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.055, wallLen - 0.4), darkTrimMat);
-  trackRail.position.set(HALF_W + 0.014, WIN_TOP_Y + 0.08, 0);
+  // Right continuous upper cantrail frieze + external overhead sliding door track rail
+  const rightUpper = new THREE.Mesh(new THREE.BoxGeometry(wallT + 0.01, upperH + 0.04, wallLen + 0.04), upperPaintMat);
+  rightUpper.position.set(HALF_W - (wallT + 0.01) * 0.5, WIN_TOP_Y + upperH * 0.5 + 0.01, 0);
+  const trackRail = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.05, wallLen - 0.2), darkTrimMat);
+  trackRail.position.set(HALF_W + 0.012, WIN_TOP_Y + 0.075, 0);
   group.add(rightUpper, trackRail);
 
-  // === 3. THREE WIDE PLUG-SLIDE DOORS WITH VISIBLE 3D CRANK-ARM LINKAGES & STEP LIGHTS ===
+  // === 3. THREE FLUSH GAP-FREE PLUG-SLIDE DOORS WITH 3D CRANK-ARM LINKAGES & STEP LIGHTS ===
   const doors: DoorLeafRig[] = [];
   const doorIndicatorMats: THREE.MeshStandardMaterial[][] = [];
-  const crankMat = new THREE.MeshStandardMaterial({
-    color: '#2c3238',
-    roughness: 0.42,
-    metalness: 0.78,
-  });
-  const shaftMat = new THREE.MeshStandardMaterial({
-    color: '#b8c0c8',
-    roughness: 0.25,
-    metalness: 0.88,
-  });
-  const doorH = WIN_TOP_Y - FLOOR_Y - 0.04;
-  const doorMidY = FLOOR_Y + doorH * 0.5 + 0.02;
+  const crankMat = new THREE.MeshStandardMaterial({ color: '#2c3238', roughness: 0.42, metalness: 0.78 });
+  const shaftMat = new THREE.MeshStandardMaterial({ color: '#b8c0c8', roughness: 0.25, metalness: 0.88 });
+  // Slight overlap (+0.02 m) against threshold & header so closed doors have ZERO daylight slits!
+  const doorH = WIN_TOP_Y - FLOOR_Y + 0.02; // 1.96 m
+  const doorMidY = FLOOR_Y + doorH * 0.5 - 0.01;
+  const kickH = WAIST_Y - FLOOR_Y - 0.14; // 0.60 m lower painted belt aligned with waist
 
-  for (let di = 0; di < doorZs.length; di++) {
-    const dz = doorZs[di];
+  for (let di = 0; di < doorways.length; di++) {
+    const dw = doorways[di];
+    const dz = dw.z;
+    const doorW = dw.w;
     const indMat = new THREE.MeshStandardMaterial({
       color: '#242a2e',
       emissive: '#3a2e18',
@@ -530,21 +600,23 @@ export function buildStk002(
     });
     indMat.userData.noMerge = true;
 
-    // Exterior horizontal LED status lamp bar centered directly above each doorway
-    const indBar = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.065, 0.46), indMat);
+    const indBar = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.06, dw.single ? 0.32 : 0.46), indMat);
     indBar.position.set(HALF_W + 0.016, WIN_TOP_Y + 0.2, dz);
     indBar.userData.noMerge = true;
     group.add(indBar);
 
-    // Subtle glowing amber exterior door-open request button on the right jamb
-    const reqBtn = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.025, 10), indMat);
+    const reqBtn = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.024, 10), indMat);
     reqBtn.rotation.z = Math.PI * 0.5;
-    reqBtn.position.set(HALF_W + 0.014, 1.32, dz - doorW * 0.5 - 0.1);
+    reqBtn.position.set(HALF_W + 0.014, 1.32, dz + doorW * 0.5 + 0.1);
     reqBtn.userData.noMerge = true;
     group.add(reqBtn);
     doorIndicatorMats.push([indMat]);
 
-    // Warm LED illuminated step-well threshold strip
+    // Solid threshold sill plate + warm LED step-well strip
+    const thresh = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.05, doorW + 0.04), darkTrimMat);
+    thresh.position.set(HALF_W - 0.08, FLOOR_Y - 0.015, dz);
+    group.add(thresh);
+
     const stepLightMat = new THREE.MeshStandardMaterial({
       color: '#f5d996',
       emissive: '#ffcf6e',
@@ -552,29 +624,36 @@ export function buildStk002(
       roughness: 0.35,
     });
     stepLightMat.userData.noMerge = true;
-    const stepStrip = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.028, doorW - 0.08), stepLightMat);
-    stepStrip.position.set(HALF_W - 0.09, FLOOR_Y + 0.016, dz);
+    const stepStrip = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.022, doorW - 0.04), stepLightMat);
+    stepStrip.position.set(HALF_W - 0.09, FLOOR_Y + 0.018, dz);
     stepStrip.userData.noMerge = true;
     group.add(stepStrip);
 
-    // Twin vertical rotary crank shafts & upper/lower parallelogram arms tucked inside doorway jambs!
-    const leafW = doorW * 0.5 - 0.02;
-    for (const side of [-1, 1] as const) {
+    // Header lintel strip sealing the top edge of the doorway
+    const lintel = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.055, doorW + 0.06), darkTrimMat);
+    lintel.position.set(HALF_W - 0.055, WIN_TOP_Y - 0.01, dz);
+    group.add(lintel);
+
+    const sides: (-1 | 1)[] = dw.single ? [1] : [-1, 1];
+    const leafW = dw.single ? doorW + 0.02 : doorW * 0.5 + 0.005;
+
+    for (let si = 0; si < sides.length; si++) {
+      const side = sides[si];
       const crankArms: THREE.Object3D[] = [];
       if (isPlayer) {
-        const shaftZ = dz + side * (doorW * 0.5 - 0.09);
+        const shaftZ = dz + side * (doorW * 0.5 - 0.08);
         const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, doorH - 0.08, 8), shaftMat);
-        shaft.position.set(HALF_W - 0.17, doorMidY, shaftZ);
+        shaft.position.set(HALF_W - 0.16, doorMidY, shaftZ);
         group.add(shaft);
 
         for (const ay of [FLOOR_Y + 0.14, WIN_TOP_Y - 0.12]) {
           const armPivot = new THREE.Group();
-          armPivot.position.set(HALF_W - 0.17, ay, shaftZ);
-          const armBar = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.028, 0.032), crankMat);
-          armBar.position.set(0.09, 0, -side * 0.04);
+          armPivot.position.set(HALF_W - 0.16, ay, shaftZ);
+          const armBar = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.026, 0.03), crankMat);
+          armBar.position.set(0.085, 0, -side * 0.04);
           armPivot.add(armBar);
-          const knuckle = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.045, 8), crankMat);
-          knuckle.position.set(0.17, 0, -side * 0.07);
+          const knuckle = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.042, 8), crankMat);
+          knuckle.position.set(0.16, 0, -side * 0.065);
           armPivot.add(knuckle);
           armPivot.userData.noMerge = true;
           group.add(armPivot);
@@ -583,37 +662,54 @@ export function buildStk002(
       }
 
       const leaf = new THREE.Group();
-      const baseX = HALF_W - 0.03;
-      const baseZ = dz + side * (leafW * 0.5 + 0.008);
+      const baseX = HALF_W - 0.038;
+      const baseZ = dw.single ? dz : dz + side * (doorW * 0.25);
       leaf.position.set(baseX, doorMidY, baseZ);
 
-      // Flush dark-framed perimeter & full-height panoramic glass panel with lower painted kickplate
-      const kick = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.52, leafW), lowerPaintMat);
-      kick.position.set(0, -doorH * 0.5 + 0.26, 0);
+      // Lower painted kickplate (metric carbody UV mapped at closed door coordinates!)
+      const kick = new THREE.Mesh(new THREE.BoxGeometry(0.064, kickH, leafW), lowerPaintMat);
+      kick.position.set(0, -doorH * 0.5 + kickH * 0.5, 0);
+      mapLowerUV(kick, baseX, doorMidY - doorH * 0.5 + kickH * 0.5, baseZ);
       leaf.add(kick);
-      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.065, leafW - 0.02), stripeMat);
-      stripe.position.set(0.004, -doorH * 0.5 + 0.54, 0);
+
+      // Mid rail cleanly overlapping kickplate & glass (zero horizontal slit!)
+      const midRail = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.065, leafW), darkTrimMat);
+      midRail.position.set(0.002, -doorH * 0.5 + kickH + 0.02, 0);
+      leaf.add(midRail);
+
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.052, leafW - 0.01), stripeMat);
+      stripe.position.set(0.004, -doorH * 0.5 + kickH - 0.05, 0);
       leaf.add(stripe);
-      const dGlass = new THREE.Mesh(new THREE.BoxGeometry(0.028, doorH - 0.68, leafW - 0.1), glassMat);
-      dGlass.position.set(0.002, 0.25, 0);
+
+      // Top rail & side stiles tightly framing overlapping panoramic door glass
+      const topRailH = 0.08;
+      const topRail = new THREE.Mesh(new THREE.BoxGeometry(0.066, topRailH, leafW), darkTrimMat);
+      topRail.position.set(0, doorH * 0.5 - topRailH * 0.5, 0);
+      leaf.add(topRail);
+
+      const glassBot = -doorH * 0.5 + kickH + 0.03;
+      const glassTop = doorH * 0.5 - topRailH + 0.02;
+      const dGlass = new THREE.Mesh(
+        new THREE.BoxGeometry(0.026, glassTop - glassBot, leafW - 0.04),
+        glassMat
+      );
+      dGlass.position.set(0.002, (glassBot + glassTop) * 0.5, 0);
       leaf.add(dGlass);
+
       for (const fz of [-leafW * 0.5 + 0.028, leafW * 0.5 - 0.028]) {
-        const stile = new THREE.Mesh(new THREE.BoxGeometry(0.062, doorH, 0.056), darkTrimMat);
+        const stile = new THREE.Mesh(new THREE.BoxGeometry(0.066, doorH, 0.056), darkTrimMat);
         stile.position.set(0, 0, fz);
         leaf.add(stile);
       }
-      const topRail = new THREE.Mesh(new THREE.BoxGeometry(0.064, 0.08, leafW), darkTrimMat);
-      topRail.position.set(0, doorH * 0.5 - 0.04, 0);
-      leaf.add(topRail);
 
-      // Soft black pinch-guard rubber meeting gasket with subtle amber safety edge stripe
-      const gasket = new THREE.Mesh(new THREE.BoxGeometry(0.072, doorH - 0.04, 0.028), rubberMat);
-      gasket.position.set(0.004, 0, -side * (leafW * 0.5 - 0.002));
+      // Soft rubber meeting gasket completely sealing the center / latch seam
+      const gasket = new THREE.Mesh(new THREE.BoxGeometry(0.074, doorH, 0.032), rubberMat);
+      gasket.position.set(0.004, 0, -side * (leafW * 0.5 - 0.004));
       leaf.add(gasket);
 
-      // Interior stainless grab handle on each leaf
+      // Interior stainless grab handle
       const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.58, 6), shaftMat);
-      handle.position.set(-0.075, -0.02, -side * (leafW * 0.3));
+      handle.position.set(-0.075, -0.02, -side * (leafW * 0.28));
       leaf.add(handle);
 
       group.add(leaf);
@@ -624,16 +720,16 @@ export function buildStk002(
         baseX,
         baseY: doorMidY,
         baseZ,
-        slideDeltaZ: side * 0.64,
+        slideDeltaZ: dw.single ? 0.82 : side * 0.6,
         plugOutX: 0.145,
-        stagger: side === -1 ? 0 : 0.045,
+        stagger: si === 0 ? 0 : 0.045,
         crankArms,
-        stepLightMat: side === -1 ? stepLightMat : undefined,
+        stepLightMat: si === 0 ? stepLightMat : undefined,
       });
     }
   }
 
-  // === 4. SCULPTED ANGULAR FACETED HEXAGONAL-TRAPEZOID FRONT & REAR MASKS ===
+  // === 4. WATERTIGHT FACETED FRONT & REAR MASKS (SHARED-VERTEX HEXAHEDRAL SHELLS!) ===
   const headlightMats: THREE.MeshStandardMaterial[] = [];
   const taillightMats: THREE.MeshStandardMaterial[] = [];
   const wipers: THREE.Object3D[] = [];
@@ -646,7 +742,7 @@ export function buildStk002(
   });
   const drlMat = new THREE.MeshStandardMaterial({
     color: '#e8f6ff',
-    emissive: '#ffd28a', // signature warm amber-white СТК-002 DRL brow blade!
+    emissive: '#ffd28a',
     emissiveIntensity: 1.05,
     roughness: 0.18,
   });
@@ -659,68 +755,144 @@ export function buildStk002(
   headlightMats.push(mainHlMat, drlMat);
   taillightMats.push(tailMat);
 
-  // Build front (-Z, dir = -1) & rear (+Z, dir = +1) original faceted masks
+  // Exact shared contour rings (front & rear are mirror images along Z with ZERO gaps!)
+  // Each level: { y, xb (sidewall half-width at zBase), xf (nose half-width), zb (zBase), zf (nose z magnitude) }
+  const MASK_LEVELS = [
+    { y: 0.31, xb: HALF_W, xf: 1.04, zf: 7.72 }, // L0: bottom of bumper/skirt
+    { y: 0.48, xb: HALF_W, xf: 1.08, zf: 7.76 }, // L1: floor deck line
+    { y: 0.72, xb: HALF_W, xf: 1.12, zf: 7.78 }, // L2: top of dark bumper
+    { y: 1.18, xb: HALF_W, xf: 1.16, zf: 7.68 }, // L3: waist / windshield sill
+    { y: 2.38, xb: HALF_W, xf: 1.1, zf: 7.42 },  // L4: top of windshield
+    { y: 2.88, xb: HALF_W, xf: 1.04, zf: 7.18 }, // L5: roof eave
+    { y: 3.0, xb: HALF_W, xf: 1.0, zf: 7.09 },   // L6: roof cap top
+  ] as const;
+
   const buildEndMask = (isFront: boolean) => {
     const dir = isFront ? -1 : 1;
-    const zBase = dir * (wallLen * 0.5); // ±6.9 m
-    const zTip = dir * (hL - 0.12); // ±7.68 m
+    const zB = dir * (wallLen * 0.5 - 0.03); // 3 cm inward overlap into sidewalls/roof/chassis!
     const mg = new THREE.Group();
     group.add(mg);
+    const pt = (x: number, y: number, z: number): V3 => [x, y, z];
 
-    // Lower trapezoidal bumper apron (tapered & slightly chamfered for aggressive modern stance)
-    const bumper = new THREE.Mesh(new THREE.BoxGeometry(BODY_W - 0.16, 0.34, 0.72), darkTrimMat);
-    bumper.position.set(0, 0.52, zBase + dir * 0.44);
-    mg.add(bumper);
-    const chin = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.14, 0.24), bezelMat);
-    chin.position.set(0, 0.42, zTip + dir * 0.08);
-    mg.add(chin);
+    const addPrism = (f: [V3, V3, V3, V3], b: [V3, V3, V3, V3], mat: THREE.Material, useLiveryUV = false) => {
+      const mesh = new THREE.Mesh(makeHexPrismGeo(f, b), mat);
+      if (useLiveryUV) mapLowerUV(mesh, 0, 0, 0);
+      mesh.castShadow = isPlayer;
+      mg.add(mesh);
+      return mesh;
+    };
 
-    // Sculpted lower angled nose shield (painted primary livery + mud splatter when dirty!)
-    const apron = new THREE.Mesh(new THREE.BoxGeometry(BODY_W - 0.22, 0.58, 0.68), nosePaintMat);
-    apron.position.set(0, 0.94, zBase + dir * 0.4);
-    apron.rotation.x = dir * -0.14;
-    apron.castShadow = isPlayer;
-    mg.add(apron);
+    // Helper: solid tapered trapezoidal band spanning full width between MASK_LEVELS[a] and [b]
+    const addFullBand = (aIdx: number, bIdx: number, mat: THREE.Material, useLiveryUV = false) => {
+      const a = MASK_LEVELS[aIdx];
+      const b = MASK_LEVELS[bIdx];
+      const zfa = dir * a.zf;
+      const zfb = dir * b.zf;
+      // Front/center prism
+      addPrism(
+        [pt(-a.xf, a.y, zfa), pt(a.xf, a.y, zfa), pt(b.xf, b.y, zfb), pt(-b.xf, b.y, zfb)],
+        [pt(-a.xb, a.y, zB), pt(a.xb, a.y, zB), pt(b.xb, b.y, zB), pt(-b.xb, b.y, zB)],
+        mat,
+        useLiveryUV
+      );
+    };
 
-    // Recessed hexagonal dark grille slot across the center nose + signature amber stripe bar
-    const grille = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.26, 0.08), darkTrimMat);
-    grille.position.set(0, 0.96, zTip - dir * 0.01);
-    grille.rotation.x = dir * -0.14;
-    mg.add(grille);
-    const noseBar = new THREE.Mesh(new THREE.BoxGeometry(1.72, 0.065, 0.06), stripeMat);
-    noseBar.position.set(0, 1.18, zTip - dir * 0.04);
+    // 1. Solid tapered lower bumper (L0..L2) & lower painted apron with unified livery UVs (L2..L3)
+    addFullBand(0, 2, darkTrimMat, false);
+    addFullBand(2, 3, lowerPaintMat, true);
+
+    // Subtle crisp accent waist-rail wrapping front & cheek
+    const L2 = MASK_LEVELS[2];
+    const L3 = MASK_LEVELS[3];
+    const L4 = MASK_LEVELS[4];
+    const L5 = MASK_LEVELS[5];
+    const noseBar = new THREE.Mesh(new THREE.BoxGeometry(L3.xf * 1.88, 0.068, 0.05), stripeMat);
+    noseBar.position.set(0, L3.y - 0.075, dir * (L3.zf + 0.012));
     mg.add(noseBar);
 
-    // Angled corner cheek fairings giving the distinct СТК-002 faceted hexagonal silhouette!
+    // Lower bumper chin skid trim
+    const chin = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.13, 0.14), bezelMat);
+    chin.position.set(0, 0.43, dir * (7.77));
+    mg.add(chin);
+
+    // Recessed dark front grille badge panel
+    const apronRake = Math.atan2(L2.zf - L3.zf, L3.y - L2.y); // positive slope leaning back
+    const grille = new THREE.Mesh(new THREE.BoxGeometry(1.26, 0.24, 0.05), darkTrimMat);
+    const midY23 = (L2.y + L3.y) * 0.5 + 0.02;
+    const midZ23 = THREE.MathUtils.lerp(L2.zf, L3.zf, (midY23 - L2.y) / (L3.y - L2.y));
+    grille.position.set(0, midY23, dir * (midZ23 + 0.008));
+    grille.rotation.x = dir * apronRake;
+    mg.add(grille);
+
+    // 2. Watertight corner A-pillars (L3..L4) bridging sidewalls (x = ±xb) to glass edge (x = ±xWin)
+    const xWinBot = 0.94;
+    const xWinTop = 0.9;
+    const pilDepth = 0.14;
     for (const sx of [-1, 1]) {
-      const cheek = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.92, 0.72), nosePaintMat);
-      cheek.position.set(sx * (HALF_W - 0.15), 0.84, zBase + dir * 0.34);
-      cheek.rotation.y = sx * dir * 0.24;
-      mg.add(cheek);
+      addPrism(
+        [
+          pt(sx * xWinBot, L3.y - 0.01, dir * L3.zf),
+          pt(sx * L3.xf, L3.y - 0.01, dir * L3.zf),
+          pt(sx * L4.xf, L4.y + 0.01, dir * L4.zf),
+          pt(sx * xWinTop, L4.y + 0.01, dir * L4.zf),
+        ],
+        [
+          pt(sx * (xWinBot - 0.02), L3.y - 0.01, dir * (L3.zf - pilDepth)),
+          pt(sx * L3.xb, L3.y - 0.01, zB),
+          pt(sx * L4.xb, L4.y + 0.01, zB),
+          pt(sx * (xWinTop - 0.02), L4.y + 0.01, dir * (L4.zf - pilDepth)),
+        ],
+        darkTrimMat
+      );
+      // Inner cheek filler closing side window-to-A-pillar corner cleanly
+      addPrism(
+        [
+          pt(sx * L3.xb, L3.y - 0.01, zB),
+          pt(sx * L3.xf, L3.y - 0.01, dir * L3.zf),
+          pt(sx * L4.xf, L4.y + 0.01, dir * L4.zf),
+          pt(sx * L4.xb, L4.y + 0.01, zB),
+        ],
+        [
+          pt(sx * (L3.xb - wallT), L3.y - 0.01, zB),
+          pt(sx * (L3.xf - wallT), L3.y - 0.01, dir * (L3.zf - wallT)),
+          pt(sx * (L4.xf - wallT), L4.y + 0.01, dir * (L4.zf - wallT)),
+          pt(sx * (L4.xb - wallT), L4.y + 0.01, zB),
+        ],
+        darkTrimMat
+      );
 
-      const aPillar = new THREE.Mesh(new THREE.BoxGeometry(0.22, winH + 0.12, 0.52), upperPaintMat);
-      aPillar.position.set(sx * (HALF_W - 0.18), WAIST_Y + winH * 0.5 + 0.04, zBase + dir * 0.28);
-      aPillar.rotation.x = dir * 0.19;
-      aPillar.rotation.y = sx * dir * 0.2;
-      mg.add(aPillar);
-
-      // Slim dark exterior wing mirror (front only)
+      // Slim dark exterior wing mirrors (front only)
       if (isFront) {
         const stalk = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.032, 0.032), darkTrimMat);
-        stalk.position.set(sx * (HALF_W + 0.08), 2.15, zBase - 0.28);
+        stalk.position.set(sx * (HALF_W + 0.08), 2.15, zB - 0.24);
         const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.34, 0.16), darkTrimMat);
-        mirror.position.set(sx * (HALF_W + 0.2), 2.0, zBase - 0.34);
+        mirror.position.set(sx * (HALF_W + 0.2), 2.0, zB - 0.3);
         mg.add(stalk, mirror);
       }
     }
 
-    // Raked panoramic trapezoidal windshield / rear glass
-    const ws = new THREE.Mesh(new THREE.BoxGeometry(BODY_W - 0.54, winH + 0.1, 0.03), glassMat);
-    ws.position.set(0, WAIST_Y + winH * 0.5 + 0.04, zBase + dir * 0.52);
-    ws.rotation.x = dir * 0.19;
-    mg.add(ws);
+    // 3. Flush raked windshield / rear glass embedded +0.06 m into pillars, apron & brow (ZERO gap!)
+    const wsT = 0.028;
+    addPrism(
+      [
+        pt(-(xWinBot + 0.06), L3.y - 0.04, dir * (L3.zf - 0.02)),
+        pt(xWinBot + 0.06, L3.y - 0.04, dir * (L3.zf - 0.02)),
+        pt(xWinTop + 0.06, L4.y + 0.04, dir * (L4.zf - 0.02)),
+        pt(-(xWinTop + 0.06), L4.y + 0.04, dir * (L4.zf - 0.02)),
+      ],
+      [
+        pt(-(xWinBot + 0.06), L3.y - 0.04, dir * (L3.zf - 0.02 - wsT)),
+        pt(xWinBot + 0.06, L3.y - 0.04, dir * (L3.zf - 0.02 - wsT)),
+        pt(xWinTop + 0.06, L4.y + 0.04, dir * (L4.zf - 0.02 - wsT)),
+        pt(-(xWinTop + 0.06), L4.y + 0.04, dir * (L4.zf - 0.02 - wsT)),
+      ],
+      glassMat
+    );
 
-    // Dirty variant: translucent mud-dusted windshield film with TWO crisp clean wiped wiper arcs!
+    const wsRake = Math.atan2(L3.zf - L4.zf, L4.y - L3.y);
+    const wsMidY = (L3.y + L4.y) * 0.5;
+    const wsMidZ = (L3.zf + L4.zf) * 0.5;
+    const wsSlantH = Math.hypot(L4.y - L3.y, L3.zf - L4.zf);
     if (isDirty) {
       const dirtWsTex = buildDirtyWindshieldTexture(4);
       routeTextures.push(dirtWsTex);
@@ -730,24 +902,24 @@ export function buildStk002(
         depthWrite: false,
         side: THREE.DoubleSide,
       });
-      const dirtWs = new THREE.Mesh(new THREE.PlaneGeometry(BODY_W - 0.56, winH + 0.06), dirtWsMat);
-      dirtWs.position.set(0, WAIST_Y + winH * 0.5 + 0.04, zBase + dir * 0.55);
-      dirtWs.rotation.x = dir * 0.19;
+      const dirtWs = new THREE.Mesh(new THREE.PlaneGeometry(1.86, wsSlantH + 0.02), dirtWsMat);
+      dirtWs.position.set(0, wsMidY, dir * (wsMidZ - 0.005));
+      dirtWs.rotation.x = dir * wsRake;
       if (isFront) dirtWs.rotation.y = Math.PI;
       mg.add(dirtWs);
     }
 
-    // Signature forward-projecting angular upper brow visor + illuminated LED route matrix header
-    const brow = new THREE.Mesh(new THREE.BoxGeometry(BODY_W - 0.3, 0.48, 0.58), upperPaintMat);
-    brow.position.set(0, WIN_TOP_Y + 0.26, zBase + dir * 0.24);
-    brow.rotation.x = dir * -0.1;
-    mg.add(brow);
-    const visorLip = new THREE.Mesh(new THREE.BoxGeometry(BODY_W - 0.42, 0.08, 0.26), darkTrimMat);
-    visorLip.position.set(0, WIN_TOP_Y + 0.48, zBase + dir * 0.42);
-    visorLip.rotation.x = dir * 0.18;
+    // 4. Solid tapered upper brow visor (L4..L5) & watertight roof cap end fairing (L5..L6)
+    addFullBand(4, 5, upperPaintMat, false);
+    addFullBand(5, 6, roofMat, false);
+
+    // Subtle dark rubber windshield visor lip
+    const browRake = Math.atan2(L4.zf - L5.zf, L5.y - L4.y);
+    const visorLip = new THREE.Mesh(new THREE.BoxGeometry(2.08, 0.065, 0.16), darkTrimMat);
+    visorLip.position.set(0, L4.y + 0.04, dir * (L4.zf + 0.03));
     mg.add(visorLip);
 
-    // Crisp LED amber destination headboard
+    // Crisp LED amber destination headboard mounted flush on the brow face
     const boardTex = makeSignTexture(
       `№${routeNum}`,
       isFront ? routeLabel.slice(0, 22) : `СТК-002 · ${fleetNum}`,
@@ -758,131 +930,146 @@ export function buildStk002(
       112
     );
     routeTextures.push(boardTex);
-    const boardMat = new THREE.MeshBasicMaterial({ map: boardTex });
-    const board = new THREE.Mesh(new THREE.PlaneGeometry(isFront ? 1.56 : 0.96, 0.28), boardMat);
-    board.position.set(0, WIN_TOP_Y + 0.26, zBase + dir * 0.545);
-    if (isFront) board.rotation.y = Math.PI;
+    const board = new THREE.Mesh(
+      new THREE.PlaneGeometry(isFront ? 1.56 : 0.96, 0.28),
+      new THREE.MeshBasicMaterial({ map: boardTex })
+    );
+    const bY = (L4.y + L5.y) * 0.5;
+    const bZ = (L4.zf + L5.zf) * 0.5;
+    board.position.set(0, bY, dir * (bZ + 0.015));
+    if (isFront) {
+      board.rotation.y = Math.PI;
+      board.rotation.x = -browRake;
+    } else {
+      board.rotation.x = -browRake;
+    }
     mg.add(board);
 
-    // Front-only: hexagonal КТЗ · СТК emblem, twin stacked LED headlamp pods, fog lamps & wipers
+    // Front & rear fleet number badge plate (both update live with custom fleetNumber!)
+    const fnTex = makeSignTexture(fleetNum, 'СТК-002', '#142028', '#eef2f4', '#e58822', 192, 84);
+    routeTextures.push(fnTex);
+    const fnPlate = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.38, 0.16),
+      new THREE.MeshBasicMaterial({ map: fnTex })
+    );
+    fnPlate.position.set(0, 0.61, dir * 7.795);
+    if (isFront) fnPlate.rotation.y = Math.PI;
+    mg.add(fnPlate);
+
     if (isFront) {
-      const embMat = new THREE.MeshBasicMaterial({ map: tex.stkEmblem, transparent: true });
-      const emb = new THREE.Mesh(new THREE.PlaneGeometry(0.28, 0.28), embMat);
-      emb.position.set(0, 0.97, zTip - 0.065);
+      const emb = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.24, 0.24),
+        new THREE.MeshBasicMaterial({ map: tex.stkEmblem, transparent: true })
+      );
+      emb.position.set(0, midY23, -(midZ23 + 0.04));
       emb.rotation.y = Math.PI;
-      emb.rotation.x = 0.14;
+      emb.rotation.x = -apronRake;
       mg.add(emb);
 
-      // Front fleet number badge plate
-      const fnTex = makeSignTexture(fleetNum, 'СТК-002', '#142028', '#eef2f4', '#e58822', 192, 84);
-      routeTextures.push(fnTex);
-      const fnPlate = new THREE.Mesh(
-        new THREE.PlaneGeometry(0.36, 0.15),
-        new THREE.MeshBasicMaterial({ map: fnTex })
-      );
-      fnPlate.position.set(0, 0.63, zTip - 0.085);
-      fnPlate.rotation.y = Math.PI;
-      mg.add(fnPlate);
-
       for (const sx of [-1, 1]) {
-        // Beveled dark-chrome horizontal twin headlamp pod
-        const pod = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.22, 0.09), bezelMat);
-        pod.position.set(sx * 0.84, 0.96, zTip - 0.02);
-        pod.rotation.y = sx * -0.18;
+        const pod = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.2, 0.08), bezelMat);
+        pod.position.set(sx * 0.84, midY23, -(midZ23 + 0.01));
+        pod.rotation.x = -apronRake;
         mg.add(pod);
 
-        // Twin round LED projector lenses per pod
         for (const ox of [-0.095, 0.095]) {
-          const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.058, 0.04, 12), mainHlMat);
+          const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.056, 0.04, 12), mainHlMat);
           lens.rotation.x = Math.PI * 0.5;
-          lens.position.set(sx * 0.84 + ox, 0.94, zTip - 0.065);
+          lens.position.set(sx * 0.84 + ox, midY23 - 0.015, -(midZ23 + 0.052));
           mg.add(lens);
         }
-        // Sharp upper warm amber-white DRL blade
-        const drl = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.032, 0.04), drlMat);
-        drl.position.set(sx * 0.84, 1.07, zTip - 0.06);
-        drl.rotation.y = sx * -0.18;
+        const drl = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.032, 0.04), drlMat);
+        drl.position.set(sx * 0.84, midY23 + 0.1, -(midZ23 + 0.03));
         mg.add(drl);
 
-        // Lower trapezoidal bumper fog lamp
-        const fog = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.075, 0.04), mainHlMat);
-        fog.position.set(sx * 0.9, 0.52, zTip - 0.03);
+        const fog = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.072, 0.04), mainHlMat);
+        fog.position.set(sx * 0.86, 0.54, -7.78);
         mg.add(fog);
 
-        // Twin windscreen wipers mounted on bottom sill
+        // Twin windscreen wipers mounted on bottom sill following exact wsRake
         const wp = new THREE.Group();
-        wp.position.set(sx * 0.42, WAIST_Y + 0.06, zBase - 0.42);
+        wp.position.set(sx * 0.42, L3.y + 0.04, -(L3.zf + 0.01));
         const wArm = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.62, 0.02), darkTrimMat);
-        wArm.position.set(0, 0.31, -0.04);
-        wArm.rotation.x = -0.19;
+        wArm.position.set(0, 0.31, 0.055);
+        wArm.rotation.x = wsRake;
         wp.add(wArm);
         const wBlade = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.52, 0.016), rubberMat);
-        wBlade.position.set(0, 0.56, -0.085);
-        wBlade.rotation.x = -0.19;
+        wBlade.position.set(0, 0.56, 0.105);
+        wBlade.rotation.x = wsRake;
         wp.add(wBlade);
         mg.add(wp);
         wipers.push(wp);
       }
 
-      // Tiny recessed tow coupler flap
-      const coupler = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.14, 0.18), bezelMat);
-      coupler.position.set(0, 0.34, zTip - 0.04);
+      const coupler = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.12, 0.14), bezelMat);
+      coupler.position.set(0, 0.37, -7.74);
       mg.add(coupler);
     } else {
-      // Rear: twin vertical-C LED tail clusters + crisp third center brake strip
+      // Rear: twin vertical-C LED tail clusters + center brake light
       for (const sx of [-1, 1]) {
-        const hous = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.36, 0.08), bezelMat);
-        hous.position.set(sx * 0.88, 0.98, zTip + 0.01);
+        const hous = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.34, 0.07), bezelMat);
+        hous.position.set(sx * 0.86, midY23, midZ23 + 0.01);
+        hous.rotation.x = apronRake;
         mg.add(hous);
-        const bar = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.28, 0.04), tailMat);
-        bar.position.set(sx * 0.88, 0.98, zTip + 0.055);
+        const bar = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.26, 0.04), tailMat);
+        bar.position.set(sx * 0.86, midY23, midZ23 + 0.048);
+        bar.rotation.x = apronRake;
         mg.add(bar);
       }
       const chmsl = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.055, 0.04), tailMat);
-      chmsl.position.set(0, WIN_TOP_Y + 0.06, zBase + 0.55);
+      chmsl.position.set(0, L4.y + 0.08, L4.zf + 0.035);
       mg.add(chmsl);
     }
   };
   buildEndMask(true);
   buildEndMask(false);
 
-  // Side fleet number plates near front & rear on both sides
+  // Side fleet number plates placed strictly on solid panels (never over front door!)
   const sideFnTex = makeSignTexture(fleetNum, 'КТЗ', livery.primary, '#f4f6f7', livery.stripe, 160, 76);
   routeTextures.push(sideFnTex);
   const sideFnMat = new THREE.MeshBasicMaterial({ map: sideFnTex });
-  for (const sx of [-1, 1]) {
-    for (const sz of [-6.05, 6.05]) {
-      const sp = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.2), sideFnMat);
-      sp.position.set(sx * (HALF_W + 0.012), 0.92, sz);
-      sp.rotation.y = sx > 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
-      group.add(sp);
-    }
+  for (const [sx, sz] of [
+    [-1, -6.1],
+    [-1, 6.1],
+    [1, -4.3],
+    [1, 6.1],
+  ] as const) {
+    const sp = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.2), sideFnMat);
+    sp.position.set(sx * (HALF_W + 0.012), 0.92, sz);
+    sp.rotation.y = sx > 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+    group.add(sp);
   }
 
-  // === 5. STEPPED V-RIBBED ROOF, HVAC CASSETTE, RESISTOR FINS & PANTOGRAPH ===
-  const roofSlab = new THREE.Mesh(new THREE.BoxGeometry(BODY_W - 0.16, 0.12, wallLen + 0.45), roofMat);
-  roofSlab.position.set(0, ROOF_Y + 0.02, 0);
+  // === 5. FULL-WIDTH WATERTIGHT ROOF, ENCLOSED SHROUDS, HVAC & PANTOGRAPH ===
+  const roofSlab = new THREE.Mesh(new THREE.BoxGeometry(BODY_W, 0.14, wallLen + 0.06), roofMat);
+  roofSlab.position.set(0, ROOF_Y + 0.06, 0); // spans 2.87..3.01 m, sealing sidewalls & end caps!
   roofSlab.castShadow = isPlayer;
   group.add(roofSlab);
 
-  // Full-length sculpted chamfered roof equipment shrouds flanking central HVAC & brake resistors
+  // Closed-end lateral equipment shrouds seated flush on the roof slab
+  const shroudLen = wallLen - 0.5;
   for (const sx of [-1, 1]) {
-    const shroud = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.34, wallLen - 0.8), upperPaintMat);
-    shroud.position.set(sx * (HALF_W - 0.22), ROOF_Y + 0.22, 0);
-    shroud.rotation.z = sx * 0.22;
+    const shroud = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.28, shroudLen), upperPaintMat);
+    shroud.position.set(sx * (HALF_W - 0.14), ROOF_Y + 0.24, 0);
     group.add(shroud);
   }
-  // HVAC climate cassette (center-rear) & braking resistor louver block (rear)
-  const hvac = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.3, 2.85), roofMat);
-  hvac.position.set(0, ROOF_Y + 0.22, 0.9);
-  const resBox = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.26, 2.15), darkTrimMat);
-  resBox.position.set(0, ROOF_Y + 0.2, 4.15);
-  const invBox = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.24, 1.55), roofMat);
-  invBox.position.set(0, ROOF_Y + 0.19, -1.65);
+  for (const sz of [-shroudLen * 0.5 + 0.06, shroudLen * 0.5 - 0.06]) {
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(BODY_W - 0.16, 0.26, 0.14), roofMat);
+    cap.position.set(0, ROOF_Y + 0.23, sz);
+    group.add(cap);
+  }
+
+  // HVAC climate cassette, inverter & braking resistor louver block
+  const hvac = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.28, 2.85), roofMat);
+  hvac.position.set(0, ROOF_Y + 0.25, 0.95);
+  const resBox = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.25, 2.15), darkTrimMat);
+  resBox.position.set(0, ROOF_Y + 0.23, 4.15);
+  const invBox = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.23, 1.55), roofMat);
+  invBox.position.set(0, ROOF_Y + 0.22, -1.65);
   group.add(hvac, resBox, invBox);
 
   // Single-arm half-pantograph mounted over front-mid bay
-  const collector = buildStkPantograph(ROOF_Y + 0.08, -3.55, isDirty);
+  const collector = buildStkPantograph(ROOF_Y + 0.12, -3.55, isDirty);
   group.add(collector.pivot);
 
   // === 6. ORIGINAL 3D WRAP-AROUND COCKPIT & WARM OAK SALON ===
@@ -892,11 +1079,10 @@ export function buildStk002(
 
   if (isPlayer) {
     const dashMat = new THREE.MeshStandardMaterial({ color: '#1e252b', roughness: 0.62 });
-    const dash = new THREE.Mesh(new THREE.BoxGeometry(1.92, 0.44, 0.62), dashMat);
-    dash.position.set(0, FLOOR_Y + 0.62, -6.58);
+    const dash = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.44, 0.62), dashMat);
+    dash.position.set(-0.08, FLOOR_Y + 0.56, -7.08);
     group.add(dash);
 
-    // Angled hybrid amber/teal telemetry display panel (stkDisplay!)
     const dispMat = new THREE.MeshStandardMaterial({
       map: tex.stkDisplay,
       emissiveMap: tex.stkDisplay,
@@ -905,14 +1091,13 @@ export function buildStk002(
       roughness: 0.25,
     });
     const disp = new THREE.Mesh(new THREE.PlaneGeometry(0.76, 0.24), dispMat);
-    disp.position.set(0, FLOOR_Y + 0.92, -6.42);
+    disp.position.set(-0.08, FLOOR_Y + 0.86, -6.9);
     disp.rotation.x = -0.45;
     group.add(disp);
     salonMats.push(dispMat);
 
-    // Animated physical amber speedometer needle over the central gauge
     const needlePivot = new THREE.Group();
-    needlePivot.position.set(0, FLOOR_Y + 0.89, -6.4);
+    needlePivot.position.set(-0.08, FLOOR_Y + 0.83, -6.88);
     needlePivot.rotation.x = -0.45;
     const needle = new THREE.Mesh(
       new THREE.BoxGeometry(0.012, 0.075, 0.008),
@@ -923,9 +1108,8 @@ export function buildStk002(
     group.add(needlePivot);
     speedNeedle = needlePivot;
 
-    // Left-hand ergonomic traction/brake joystick controller
     const leverPivot = new THREE.Group();
-    leverPivot.position.set(-0.56, FLOOR_Y + 0.86, -6.34);
+    leverPivot.position.set(-0.64, FLOOR_Y + 0.8, -6.8);
     const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.02, 0.22, 8), bezelMat);
     stick.position.y = 0.11;
     const knob = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.12, 8), stripeMat);
@@ -935,8 +1119,7 @@ export function buildStk002(
     group.add(leverPivot);
     controllerLever = leverPivot;
 
-    // 3 illuminated cab door-control indicator buttons on the right console
-    for (let di = 0; di < doorZs.length; di++) {
+    for (let di = 0; di < doorways.length; di++) {
       const btnMat = new THREE.MeshStandardMaterial({
         color: '#22282d',
         emissive: '#3a2e18',
@@ -944,36 +1127,34 @@ export function buildStk002(
       });
       btnMat.userData.noMerge = true;
       const btn = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.03, 0.06), btnMat);
-      btn.position.set(0.46 + di * 0.09, FLOOR_Y + 0.86, -6.32);
+      btn.position.set(0.38 + di * 0.09, FLOOR_Y + 0.8, -6.8);
       btn.userData.noMerge = true;
       group.add(btn);
       doorIndicatorMats[di].push(btnMat);
     }
 
-    // Driver ergonomic high-back seat
     const seatMat = new THREE.MeshStandardMaterial({ color: '#2b343c', roughness: 0.78 });
     const sBase = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.12, 0.42, 8), darkTrimMat);
-    sBase.position.set(0, FLOOR_Y + 0.21, -5.85);
-    const sPan = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.09, 0.46), seatMat);
-    sPan.position.set(0, FLOOR_Y + 0.45, -5.86);
-    const sBack = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.66, 0.08), seatMat);
-    sBack.position.set(0, FLOOR_Y + 0.8, -5.66);
+    sBase.position.set(-0.36, FLOOR_Y + 0.21, -6.32);
+    const sPan = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.09, 0.44), seatMat);
+    sPan.position.set(-0.36, FLOOR_Y + 0.45, -6.33);
+    const sBack = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.64, 0.08), seatMat);
+    sBack.position.set(-0.36, FLOOR_Y + 0.79, -6.14);
     sBack.rotation.x = -0.14;
     group.add(sBase, sPan, sBack);
   }
 
   // Original warm oak & copper-amber interior salon + dynamic passengers
-  const salon = populateStkSalon(group, FLOOR_Y, ROOF_Y - 0.12, doorways, isPlayer, tex);
+  const salon = populateStkSalon(group, FLOOR_Y, ROOF_Y - 0.02, doorways, isPlayer, tex);
   for (const lm of salon.lampMats) salonMats.push(lm);
 
-  // Reworked directional LED headlight cones, pools, halos & salon spill rig
   const lightRig = createTramLightRig({
     headLampXs: [-0.84, 0.84],
     headLampY: 0.96,
-    headLampZ: -hL - 0.06,
-    tailLampXs: [-0.88, 0.88],
-    tailLampY: 0.98,
-    tailLampZ: hL + 0.06,
+    headLampZ: -hL - 0.04,
+    tailLampXs: [-0.86, 0.86],
+    tailLampY: 0.96,
+    tailLampZ: hL + 0.04,
     beamColor: '#f4f8ff',
     haloColor: '#ffffff',
     salonSpillColor: '#ffda9c',
@@ -992,8 +1173,8 @@ export function buildStk002(
     width: BODY_W,
     frontBogieIdx: 0,
     rearBogieIdx: 1,
-    frontBogieLocalZ: -4.55,
-    rearBogieLocalZ: 4.55,
+    frontBogieLocalZ: -bogieZ,
+    rearBogieLocalZ: bogieZ,
     doors,
     wipers,
     controllerLever,
@@ -1006,7 +1187,7 @@ export function buildStk002(
     headlightCones: [],
     lightRig,
     beacons: [],
-    cabEyeLocal: new THREE.Vector3(0, 1.98, -6.12),
+    cabEyeLocal: new THREE.Vector3(-0.32, 1.98, -6.58),
     rearPortalLocalZ: hL,
     frontPortalLocalZ: -hL,
     collector,

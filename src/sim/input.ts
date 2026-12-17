@@ -272,8 +272,20 @@ export class InputController {
     this.keysDown.add(code);
     if (e.repeat) return;
 
-    // While flying in free camera mode, intercept WASD/Arrows/Q/E/Space/Shift/Ctrl so tram stays untouched!
+    // While flying in free camera mode, intercept flight & FOV keys so tram stays untouched!
     if (this.freeCamMode) {
+      if (
+        code === 'Minus' ||
+        code === 'Equal' ||
+        code === 'NumpadSubtract' ||
+        code === 'NumpadAdd' ||
+        code === 'BracketLeft' ||
+        code === 'BracketRight' ||
+        code === 'Backspace'
+      ) {
+        e.preventDefault();
+        return;
+      }
       if (
         code === 'KeyW' ||
         code === 'KeyA' ||

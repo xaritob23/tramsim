@@ -556,30 +556,33 @@ export function populateStkSalon(
   isPlayer: boolean,
   tex: TextureLibrary
 ): SalonRig {
-  const zStart = -5.1; // behind glass cockpit bulkhead
-  const zEnd = 6.1;
+  const zStart = -5.1; // passenger seating zone behind driver half-cab
+  const zEnd = 6.95;
+  const deckZ0 = -6.95; // full-length floor/ceiling reaching into front doorway vestibule & rear mask
+  const deckLen = zEnd - deckZ0;
+  const deckMid = (deckZ0 + zEnd) * 0.5;
   const len = zEnd - zStart;
   const zMid = (zStart + zEnd) * 0.5;
   const lampMats: THREE.MeshStandardMaterial[] = [];
   const passengers: SalonRig['passengers'] = [];
 
-  // Anti-slip warm-charcoal vinyl flooring
+  // Anti-slip warm-charcoal vinyl flooring spanning full interior (zero daylight gap at ends!)
   const floorMat = new THREE.MeshStandardMaterial({ map: tex.salonFloor, color: '#42474b', roughness: 0.86 });
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(2.3, len + 0.2), floorMat);
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(2.38, deckLen + 0.16), floorMat);
   floor.rotation.x = -Math.PI * 0.5;
-  floor.position.set(0, floorY + 0.025, zMid);
+  floor.position.set(0, floorY + 0.025, deckMid);
   group.add(floor);
 
   // Warm cream-birch ceiling liner with longitudinal oak acoustic slat accents
   const ceilMat = new THREE.MeshStandardMaterial({ color: '#e4ddd0', roughness: 0.64, metalness: 0.08 });
-  const ceil = new THREE.Mesh(new THREE.PlaneGeometry(2.26, len + 0.2), ceilMat);
+  const ceil = new THREE.Mesh(new THREE.PlaneGeometry(2.38, deckLen + 0.16), ceilMat);
   ceil.rotation.x = Math.PI * 0.5;
-  ceil.position.set(0, ceilY - 0.004, zMid);
+  ceil.position.set(0, ceilY - 0.004, deckMid);
   group.add(ceil);
   const oakMat = new THREE.MeshStandardMaterial({ color: '#9c6e44', roughness: 0.72 });
   for (const ox of [-0.36, 0, 0.36]) {
     const slat = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.024, len - 0.4), oakMat);
-    slat.position.set(ox, ceilY - 0.014, zMid);
+    slat.position.set(ox, ceilY - 0.014, (zStart + zEnd) * 0.5);
     group.add(slat);
   }
 
@@ -593,14 +596,22 @@ export function populateStkSalon(
     depthWrite: false,
   });
 
-  // Full-height transparent glass cockpit bulkhead partition
-  const partZ = zStart - 0.14;
+  // Left-side semi-open glass driver cab partition (leaves right-hand vestibule clear for front door at z = -6.30!)
+  const partZ = -5.72;
   const partH = ceilY - floorY;
-  const lowerPart = new THREE.Mesh(new THREE.BoxGeometry(2.24, 0.76, 0.05), aluMat);
-  lowerPart.position.set(0, floorY + 0.38, partZ);
-  const upperGlass = new THREE.Mesh(new THREE.BoxGeometry(2.16, partH - 0.82, 0.024), glassPartMat);
-  upperGlass.position.set(0, floorY + 0.78 + (partH - 0.82) * 0.5, partZ);
-  group.add(lowerPart, upperGlass);
+  const cabW = 1.48; // spans x ∈ [-1.18, +0.30]
+  const cabCx = -1.18 + cabW * 0.5;
+  const lowerPart = new THREE.Mesh(new THREE.BoxGeometry(cabW, 0.76, 0.05), aluMat);
+  lowerPart.position.set(cabCx, floorY + 0.38, partZ);
+  const upperGlass = new THREE.Mesh(new THREE.BoxGeometry(cabW - 0.06, partH - 0.82, 0.024), glassPartMat);
+  upperGlass.position.set(cabCx, floorY + 0.78 + (partH - 0.82) * 0.5, partZ);
+  // Longitudinal glass divider separating driver from front entry vestibule
+  const sideDivLen = 1.18;
+  const sideDivLow = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.76, sideDivLen), aluMat);
+  sideDivLow.position.set(0.3, floorY + 0.38, partZ - sideDivLen * 0.5);
+  const sideDivGlass = new THREE.Mesh(new THREE.BoxGeometry(0.024, partH - 0.82, sideDivLen - 0.04), glassPartMat);
+  sideDivGlass.position.set(0.3, floorY + 0.78 + (partH - 0.82) * 0.5, partZ - sideDivLen * 0.5);
+  group.add(lowerPart, upperGlass, sideDivLow, sideDivGlass);
 
   // Glowing overhead LCD passenger route-info screen
   const infoScreen = new THREE.Mesh(

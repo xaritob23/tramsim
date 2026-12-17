@@ -1176,6 +1176,18 @@ kbd {
   color: #c8f5c8;
 }
 
+.route-num-pill.highway {
+  background: linear-gradient(145deg, #5c3c16, #3e270d);
+  border-color: rgba(235, 168, 68, 0.72);
+  color: #ffe4b5;
+}
+
+.tag.highway {
+  background: rgba(217, 144, 43, 0.24);
+  border-color: rgba(235, 168, 68, 0.5);
+  color: #ffe0a8;
+}
+
 .free-cam-hint {
   margin-top: 4px;
   padding: 6px 12px;

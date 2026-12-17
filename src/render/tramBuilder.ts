@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { HeadlightMode, ServiceFaultType, TrackSample, TramId, TramLivery, TramSpec } from '../types';
 import { getBogieOffsets } from '../sim/physics';
 import { TrackSpline, WIRE_BASE_HEIGHT } from '../sim/track';
-import { buildLiverySideTexture, getDefaultLivery } from '../sim/livery';
+import { applyBodyLiveryUVs, buildLiverySideTexture, getDefaultLivery } from '../sim/livery';
 import { makeHazardTexture, makeSignTexture, TextureLibrary } from './textures';
 import {
   populateServiceCrew,
@@ -356,7 +356,8 @@ function buildTrolleyPole(
   roofY: number,
   zPos: number,
   stowed = false,
-  reelLocal: [number, number, number] = [0, -1.95, 5.95]
+  reelLocal: [number, number, number] = [0, -1.95, 5.95],
+  hookZLocal?: number
 ): CollectorRig {
   const pivot = new THREE.Group();
   pivot.position.set(0, roofY, zPos);
@@ -414,7 +415,7 @@ function buildTrolleyPole(
   poleTurret.add(hingePin);
 
   // Two-segment tapered elastic steel pole (extends along +Z trailing; -rotation.x tilts UP to +Y!)
-  const armLen = stowed ? 3.8 : 4.35;
+  const armLen = stowed ? 3.8 : 4.25;
   const splitFrac = 0.54;
   const len1 = armLen * splitFrac;
   const len2 = armLen - len1;
@@ -474,7 +475,7 @@ function buildTrolleyPole(
 
   // U-shaped roof stowage hook & spring-loaded retriever drum at reelLocal
   const [rx, ry, rz] = reelLocal;
-  const hookZ = Math.min(armLen * 0.82, Math.max(2.2, rz - 0.55));
+  const hookZ = hookZLocal ?? Math.min(armLen * 0.82, Math.max(2.0, rz - 0.55));
   const hookBase = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.03, 0.08), darkMat);
   hookBase.position.set(0, 0.02, hookZ);
   pivot.add(hookBase);
@@ -506,13 +507,14 @@ function buildTrolleyPole(
   const ax0 = 0;
   const ay0 = 0.24 + Math.sin(initElev) * armLen - 0.05;
   const az0 = -0.02 + Math.cos(initElev) * armLen;
-  const initSag = stowed ? 0.22 : 0.36;
+  const initSag = stowed ? 0.14 : 0.3;
+  const initVert = Math.abs(ry - ay0) > Math.abs(rz - az0) * 1.1;
   for (let k = 0; k <= ropeSegs; k++) {
     const t = k / ropeSegs;
     const sCurve = 4 * t * (1 - t);
     ropeArr[k * 3] = ax0 + (rx - ax0) * t;
-    ropeArr[k * 3 + 1] = ay0 + (ry - ay0) * t - sCurve * initSag;
-    ropeArr[k * 3 + 2] = az0 + (rz - az0) * t;
+    ropeArr[k * 3 + 1] = ay0 + (ry - ay0) * t - (initVert ? 0 : sCurve * initSag);
+    ropeArr[k * 3 + 2] = az0 + (rz - az0) * t + (initVert ? sCurve * initSag * 0.62 : 0);
   }
 
   const poleState: TrolleyPoleDynState = {
@@ -717,8 +719,23 @@ function buildCarBody(
   const headerY = 2.72;
   const roofY = 3.04;
 
+  const hasPatternLivery = Boolean(opts.livery && opts.livery.pattern !== 'classic');
+  const liveryPattern = opts.livery?.pattern ?? 'classic';
+  const mapLowerUV = (mesh: THREE.Mesh, ox?: number, oy?: number, oz?: number) => {
+    if (!hasPatternLivery) return;
+    applyBodyLiveryUVs(mesh, {
+      yMin: floorY,
+      yMax: sillY,
+      carLength: L,
+      carWidth: W,
+      pattern: liveryPattern,
+      offsetX: ox,
+      offsetY: oy,
+      offsetZ: oz,
+    });
+  };
   let lowerMat = makePaintedMat(opts.lowerColor, tex, 0.66, 0.14);
-  if (opts.livery && opts.livery.pattern !== 'classic') {
+  if (hasPatternLivery && opts.livery) {
     const patTex = buildLiverySideTexture(opts.livery, false, 313, 4);
     routeTextures.push(patTex);
     lowerMat = new THREE.MeshStandardMaterial({
@@ -850,6 +867,7 @@ function buildCarBody(
     const zc = (z0 + z1) * 0.5;
     const m = new THREE.Mesh(new THREE.BoxGeometry(wallT, skirtH, segL), lowerMat);
     m.position.set(sx * (hW - wallT * 0.5), floorY + skirtH * 0.5, zc);
+    mapLowerUV(m);
     m.castShadow = true;
     m.receiveShadow = true;
     group.add(m);
@@ -954,9 +972,11 @@ function buildCarBody(
 
       const lowLeaf = new THREE.Mesh(
         new THREE.BoxGeometry(0.05, skirtH - 0.04, leafW),
-        stripeMat
+        hasPatternLivery ? lowerMat : stripeMat
       );
       lowLeaf.position.set(0, floorY + skirtH * 0.5, cz);
+      const leafOriginZ = isSlide ? dz : dz + side * (doorW * 0.5);
+      mapLowerUV(lowLeaf, hW - 0.04, floorY + skirtH * 0.5, leafOriginZ + cz);
       leafGroup.add(lowLeaf);
 
       // 4-sided hollow perimeter window frame in upperMat (no solid opaque core blocking glass!)
@@ -1193,6 +1213,7 @@ function buildCarBody(
       const apronW = style === 'ao88' ? W - 0.04 : W - 0.28;
       const apron = new THREE.Mesh(new THREE.BoxGeometry(apronW, skirtH, 0.14), lowerMat);
       apron.position.set(0, floorY + skirtH * 0.5, apronZ);
+      mapLowerUV(apron);
       apron.castShadow = true;
       group.add(apron);
 
@@ -1207,6 +1228,7 @@ function buildCarBody(
       for (const sx of [-1, 1]) {
         const cLow = new THREE.Mesh(new THREE.BoxGeometry(0.28, skirtH, cornerDepth + 0.12), lowerMat);
         cLow.position.set(sx * (hW - 0.14), floorY + skirtH * 0.5, dir * (hL - cornerDepth * 0.5 - 0.06));
+        mapLowerUV(cLow);
         group.add(cLow);
 
         const cPil = new THREE.Mesh(new THREE.BoxGeometry(0.14, winH, 0.14), upperMat);
@@ -2004,13 +2026,17 @@ function buildServiceCar(
   signBoard.rotation.y = Math.PI;
   group.add(signBoard);
 
-  // Fleet stencil on front apron
-  const fnTex = makeSignTexture('№ С-04', 'КАЛЬКУТТА', '#24211c', '#f0cf70', '#8f6b1c', 192, 84);
+  // Fleet stencil on front apron & rear tailboard (reflects custom livery fleetNumber!)
+  const srvFleet = (livery?.fleetNumber || spec.fleetNumbers[0] || 'С-04').trim();
+  const fnTex = makeSignTexture(`№ ${srvFleet}`, 'КАРНАПУР', '#24211c', '#f0cf70', '#8f6b1c', 192, 84);
   routeTextures.push(fnTex);
-  const fnPlate = new THREE.Mesh(new THREE.PlaneGeometry(0.46, 0.2), new THREE.MeshStandardMaterial({ map: fnTex, roughness: 0.8 }));
+  const fnMat = new THREE.MeshStandardMaterial({ map: fnTex, roughness: 0.8 });
+  const fnPlate = new THREE.Mesh(new THREE.PlaneGeometry(0.46, 0.2), fnMat);
   fnPlate.position.set(0, floorY + 0.48, cabZ0 - 0.06);
   fnPlate.rotation.y = Math.PI;
-  group.add(fnPlate);
+  const fnRear = new THREE.Mesh(new THREE.PlaneGeometry(0.44, 0.19), fnMat);
+  fnRear.position.set(0, floorY + 0.28, hL + 0.055);
+  group.add(fnPlate, fnRear);
 
   // Twin caged round headlamps
   for (const sx of [-0.68, 0.68]) {
@@ -2600,7 +2626,7 @@ export function buildTram(
       -3.3,
       3.3
     );
-    car.collector = buildTrolleyPole(3.57, -0.5, false, [0, -2.02, 6.06]);
+    car.collector = buildTrolleyPole(3.57, 1.65, false, [0, -2.53, 3.97], 2.5);
     car.group.add(car.collector.pivot);
     cars.push(car);
     root.add(car.group);
@@ -2652,7 +2678,7 @@ export function buildTram(
         hasFrontWall: false,
         hasRearWall: true,
         style: 'artic',
-        fleetNum: spec.fleetNumbers[0],
+        fleetNum,
         routeText: routeLabel,
         routeNum,
         isPlayer: false,
@@ -2721,7 +2747,7 @@ export function buildTram(
       -3.3,
       3.3
     );
-    lead.collector = buildTrolleyPole(3.57, -0.5, false, [0, -2.02, 6.06]);
+    lead.collector = buildTrolleyPole(3.57, 1.65, false, [0, -2.53, 3.97], 2.5);
     lead.group.add(lead.collector.pivot);
     cars.push(lead);
     root.add(lead.group);
@@ -2740,7 +2766,7 @@ export function buildTram(
         hasFrontWall: true,
         hasRearWall: true,
         style: 'vintage',
-        fleetNum: spec.fleetNumbers[1] ?? '219',
+        fleetNum: lv.fleetNumber && lv.fleetNumber.trim() && lv.fleetNumber.trim() !== spec.fleetNumbers[0] ? fleetNum : (spec.fleetNumbers[1] ?? '219'),
         routeText: routeLabel,
         routeNum,
         isPlayer: false,
@@ -2756,7 +2782,7 @@ export function buildTram(
       3.3
     );
     // Stowed second trolley pole hooked flat on roof
-    const stowed = buildTrolleyPole(3.57, -0.5, true, [0, -2.02, 6.06]);
+    const stowed = buildTrolleyPole(3.57, 1.65, true, [0, -2.53, 3.97], 2.5);
     trail.group.add(stowed.pivot);
     cars.push(trail);
     root.add(trail.group);
@@ -3578,13 +3604,14 @@ export function updateTramPose(
           const rx = col.poleReelLocal.x;
           const ry = col.poleReelLocal.y;
           const rz = col.poleReelLocal.z;
-          const sagAmt = dewired ? 0.14 : Math.max(0.14, 0.34 - Math.abs(ps.yaw) * 0.28 - (1 - THREE.MathUtils.clamp(pantoPos, 0, 1)) * 0.1);
+          const sagAmt = dewired ? 0.14 : Math.max(0.12, 0.32 - Math.abs(ps.yaw) * 0.26 - (1 - THREE.MathUtils.clamp(pantoPos, 0, 1)) * 0.1);
+          const isVertDrop = Math.abs(ry - _ropeA.y) > Math.abs(rz - _ropeA.z) * 1.05;
           for (let k = 0; k <= segs; k++) {
             const t = k / segs;
             const arc = 4 * t * (1 - t);
             arr[k * 3] = _ropeA.x + (rx - _ropeA.x) * t + arc * ps.ropeSway;
-            arr[k * 3 + 1] = _ropeA.y + (ry - _ropeA.y) * t - arc * sagAmt;
-            arr[k * 3 + 2] = _ropeA.z + (rz - _ropeA.z) * t;
+            arr[k * 3 + 1] = _ropeA.y + (ry - _ropeA.y) * t - (isVertDrop ? 0 : arc * sagAmt);
+            arr[k * 3 + 2] = _ropeA.z + (rz - _ropeA.z) * t + (isVertDrop ? arc * sagAmt * 0.62 : 0);
           }
           attr.needsUpdate = true;
         }

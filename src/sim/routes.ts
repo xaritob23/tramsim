@@ -1,6 +1,23 @@
 import type { RouteId, RouteSpec, SurfaceType, TrackSwitchDef, ZoneType } from '../types';
 
 /** Non-street zones where intersection traffic signals are never permitted (parks, forest, promenades, bridges, viaducts) */
+/** 4-lane suburban highway М-4 corridor running south of the route 31 tramway. */
+export const HIGHWAY_CORRIDOR = {
+  zCenter: 1310,
+  halfWidth: 14,
+  xStart: 420,
+  xEnd: 2920,
+} as const;
+
+/** Rural destination village д. Луговая & central village pond inside the route 31 loop. */
+export const VILLAGE_CENTER = {
+  x: 2485,
+  z: 920,
+  pondX: 2485,
+  pondZ: 880,
+  pondR: 58,
+} as const;
+
 export const NO_SIGNAL_ZONES: ReadonlySet<ZoneType> = new Set<ZoneType>([
   'maidan',
   'forest',
@@ -8,6 +25,8 @@ export const NO_SIGNAL_ZONES: ReadonlySet<ZoneType> = new Set<ZoneType>([
   'bridge',
   'canal',
   'viaduct',
+  'highway',
+  'village',
 ]);
 
 /** Shared Karna Bridge geometry constants (central east-west river spine, Route 4) */
@@ -261,6 +280,14 @@ export function classifyRoutePoint(
   fx: number,
   fz: number
 ): PointClassification {
+  // Suburban route №31 (Шоссе М-4 -> д. Луговая): dedicated grass/ballast right-of-way, zero signals
+  if (routeId === 'route31') {
+    if (x > 2180 && z < 1300) {
+      return { surface: 'grass', zone: 'village', speedLimit: 36, wear: 1.05 };
+    }
+    return { surface: 'grass', zone: 'highway', speedLimit: 54, wear: 0.92 };
+  }
+
   // All three cross-river bridges (Central Karna z=0, North Arch z=-780, South Cable z=+780)
   const ax = Math.abs(x);
   if (isNearRiverBridgeZ(z, 36)) {
@@ -363,7 +390,7 @@ export const ROUTE_SPECS: Record<RouteId, RouteSpec> = {
     subtitle: 'Центральный диаметр · Депо Западное · Мост Карна',
     difficulty: 'Высокая',
     description:
-      'Главная двухпутная магистраль Большого Карнапура через клёпаный мост Карна от Площади Ратуши до Вокзала Карнапур. Связывает все 8 узловых площадей сети; на любой развилке можно уйти стрелкой [Y] на северный или южный береговой мост.',
+      'Главная двухпутная магистраль Большого Карнапура через клёпаный мост Карна от Площади Ратуши до Вокзала Карнапур. Связывает все 9 узловых площадей сети; на любой развилке можно уйти стрелкой [Y] на северный или южный береговой мост.',
     hasBridge: true,
     isDogbone: true,
     baseWear: 1.02,
@@ -466,6 +493,28 @@ export const ROUTE_SPECS: Record<RouteId, RouteSpec> = {
     aiTramCount: 1,
     carCount: 6,
   },
+  route31: {
+    id: 'route31',
+    number: '31',
+    name: 'Вокзал — Шоссе М-4 — д. Луговая',
+    shortName: '№31 · Пригородный',
+    subtitle: 'Шоссе М-4 · Поля · д. Луговая · Разворотное кольцо',
+    difficulty: 'Средняя',
+    description:
+      'Живописный пригородный маршрут из Восточного Карнапура: съезд с Университетского проспекта к 4-полосной магистрали М-4, скоростной перегон вдоль шоссе и пшеничных полей до уютной деревни Луговая с прудом, часовней и разворотным кольцом.',
+    hasBridge: false,
+    isDogbone: false,
+    baseWear: 0.94,
+    spawnU: 0.02,
+    defaultWeather: 'day',
+    controlPoints: buildRoute22Points(),
+    segments: [],
+    stops: [],
+    signals: [],
+    badges: ['Шоссе М-4', 'Деревня', '~9.6 км'],
+    aiTramCount: 1,
+    carCount: 4,
+  },
   route22: {
     id: 'route22',
     number: '22',
@@ -493,6 +542,7 @@ export const ROUTE_SPECS: Record<RouteId, RouteSpec> = {
 export const ROUTE_ORDER: RouteId[] = [
   'route4',
   'route12',
+  'route31',
   'route1',
   'route7',
   'route18',
