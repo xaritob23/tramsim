@@ -3083,7 +3083,7 @@ export function buildTram(
     cars.push(car);
     root.add(car.group);
   } else if (spec.id === 'tk04') {
-    // ТК-04 «Спектр» (2002): offsets [3.1, 11.5] -> 8.4m wheelbase, center 7.3m behind headS
+    // ТК-04 «Импульс» (2002): offsets [3.1, 11.5] -> 8.4m wheelbase, center 7.3m behind headS
     const car = buildTk04(spec, routeNum, routeLabel, isPlayer, tex, routeTextures, lv);
     cars.push(car);
     root.add(car.group);

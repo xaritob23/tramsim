@@ -4164,6 +4164,119 @@ export async function buildSharedWorldAsync(
     return true;
   };
 
+  // Spatial-hashed roadway envelope across all non-turnout edges (prevents road-on-road & sidewalk-on-road overlaps
+  // where two single edges share a two-way street or branch at a T-junction, e.g. cor_alley <-> cor_nw / riv_nw_n!)
+  const ROAD_CELL = 16;
+  interface RoadEnvSample {
+    x: number;
+    z: number;
+    fx: number;
+    fz: number;
+    rx: number;
+    rz: number;
+    eid: string;
+    halfL: number;
+    halfR: number;
+    isStreet: boolean;
+  }
+  const roadGrid = new Map<number, RoadEnvSample[]>();
+  const addRoadEnv = (pt: RoadEnvSample) => {
+    const cx = Math.floor(pt.x / ROAD_CELL);
+    const cz = Math.floor(pt.z / ROAD_CELL);
+    const key = ((cx + 32768) << 16) | ((cz + 32768) & 0xffff);
+    let bucket = roadGrid.get(key);
+    if (!bucket) {
+      bucket = [];
+      roadGrid.set(key, bucket);
+    }
+    bucket.push(pt);
+  };
+  if (network) {
+    for (const e of network.edgeList) {
+      if (e.isTurnout) continue;
+      const cnt = e.spline.count;
+      const pushIdx = (i: number) => {
+        const s = e.spline.samples[i];
+        const isAlley = s.zone === 'alley';
+        const isGrass = s.surface === 'grass';
+        const isStreet = !e.isSingleTrack && !e.isLoop && !isGrass && !isAlley && s.surface !== 'bridge' && s.surface !== 'canal_bridge';
+        const halfL = isAlley ? 3.85 : e.isSingleTrack ? 2.45 : e.isSpine ? MAIN_BRIDGE.trackHalfSep : e.isLoop ? 2.1 : isGrass ? 2.45 : 5.8;
+        const halfR = isAlley ? 3.85 : (e.isSingleTrack || isGrass) ? 2.55 : e.isLoop ? 3.6 : e.isSpine ? 7.2 : 6.8;
+        addRoadEnv({
+          x: s.basePos.x,
+          z: s.basePos.z,
+          fx: s.forward.x,
+          fz: s.forward.z,
+          rx: s.right.x,
+          rz: s.right.z,
+          eid: e.id,
+          halfL,
+          halfR,
+          isStreet,
+        });
+      };
+      for (let i = 0; i < cnt; i += 2) pushIdx(i);
+      if (cnt > 0) pushIdx(cnt - 1);
+    }
+  }
+
+  /** Minimum Euclidean distance from (px, pz) to the centerline of any OTHER non-turnout street edge */
+  const minDistToOtherStreet = (px: number, pz: number, ownEid: string, maxCheck = 16): number => {
+    const cx = Math.floor(px / ROAD_CELL);
+    const cz = Math.floor(pz / ROAD_CELL);
+    let best2 = maxCheck * maxCheck;
+    for (let dxC = -1; dxC <= 1; dxC++) {
+      for (let dzC = -1; dzC <= 1; dzC++) {
+        const bucket = roadGrid.get(((cx + dxC + 32768) << 16) | ((cz + dzC + 32768) & 0xffff));
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          const rp = bucket[i];
+          if (rp.eid === ownEid || !rp.isStreet) continue;
+          const dx = px - rp.x;
+          const dz = pz - rp.z;
+          const d2 = dx * dx + dz * dz;
+          if (d2 < best2) best2 = d2;
+        }
+      }
+    }
+    return Math.sqrt(best2);
+  };
+
+  /** True if (px, pz) lies inside the roadway/track envelope of any OTHER non-turnout edge */
+  const isPointOnOtherRoad = (px: number, pz: number, ownEid: string, pad = 0.35): boolean => {
+    const cx = Math.floor(px / ROAD_CELL);
+    const cz = Math.floor(pz / ROAD_CELL);
+    for (let dxC = -1; dxC <= 1; dxC++) {
+      for (let dzC = -1; dzC <= 1; dzC++) {
+        const bucket = roadGrid.get(((cx + dxC + 32768) << 16) | ((cz + dzC + 32768) & 0xffff));
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          const rp = bucket[i];
+          if (rp.eid === ownEid) continue;
+          const dx = px - rp.x;
+          const dz = pz - rp.z;
+          const along = dx * rp.fx + dz * rp.fz;
+          if (Math.abs(along) > 2.4) continue;
+          const lat = dx * rp.rx + dz * rp.rz;
+          if (lat >= -rp.halfL - pad && lat <= rp.halfR + pad) return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  /** True if any point across a lateral sidewalk strip [latA, latB] intrudes onto another edge's roadway */
+  const isSidewalkStripBlocked = (s: TrackSample, latA: number, latB: number, ownEid: string, pad = 0.4): boolean => {
+    const steps = 4;
+    for (let k = 0; k <= steps; k++) {
+      const lat = latA + ((latB - latA) * k) / steps;
+      const px = s.basePos.x + s.right.x * lat;
+      const pz = s.basePos.z + s.right.z * lat;
+      if (isPointOnOtherRoad(px, pz, ownEid, pad)) return true;
+    }
+    return false;
+  };
+
   for (let rIdx = 0; rIdx < trackItems.length; rIdx++) {
     const item = trackItems[rIdx];
     const { mainTrack, oncomingTrack, isSingle, isSpine, isTurnout, isLoop, isOpen, isRoughLine } = item;
@@ -4181,13 +4294,30 @@ export async function buildSharedWorldAsync(
       continue;
     }
 
+  const isSecondaryBranch = item.id === 'cor_alley';
   const leftEdge = (s: TrackSample): number => {
     if (s.zone === 'alley') return -3.85;
     if (isSingle) return -2.45;
     if (isSpine) return -MAIN_BRIDGE.trackHalfSep; // meets twin rail cleanly at z = 0 with ZERO overlap!
     if (isLoop) return -2.1;
     if (s.surface === 'grass') return -2.45;
-    return network ? -5.8 : -11.6;
+    if (!network) return -11.6;
+    // Where two non-spine edges run alongside each other or fork (e.g. cor_alley <-> cor_nw / riv_nw_n),
+    // trim the left roadway edge cleanly to the exact Voronoi midline so the two decks never pile on top of each other!
+    const dCenter = minDistToOtherStreet(s.basePos.x, s.basePos.z, item.id, 13.5);
+    if (dCenter >= 13.0) return -5.8;
+    let lo = MAIN_BRIDGE.trackHalfSep;
+    let hi = 5.8;
+    for (let it = 0; it < 6; it++) {
+      const mid = (lo + hi) * 0.5;
+      const px = s.basePos.x - s.right.x * mid;
+      const pz = s.basePos.z - s.right.z * mid;
+      const dOther = minDistToOtherStreet(px, pz, item.id, 9.0);
+      if (dOther >= mid) lo = mid;
+      else hi = mid;
+    }
+    // Secondary branch tucks 0.16 m underneath the primary street edge (3 mm lower yOff) to prevent 1-pixel seams with zero Z-fighting
+    return -(isSecondaryBranch ? Math.min(5.8, lo + 0.26) : lo);
   };
   const rightEdge = (s: TrackSample): number => {
     if (s.zone === 'alley') return 3.85;
@@ -4226,7 +4356,7 @@ export async function buildSharedWorldAsync(
 
   addSurfaceRibbon(
     asphaltMat,
-    -0.075,
+    isSecondaryBranch ? -0.0785 : -0.075,
     2.2,
     8.5,
     (s) => s.surface === 'asphalt' || s.surface === 'viaduct'
@@ -4257,13 +4387,35 @@ export async function buildSharedWorldAsync(
   const notBridge = (s: TrackSample) =>
     notInHub(s) && s.surface !== 'bridge' && s.surface !== 'canal_bridge' && s.surface !== 'viaduct';
   const hasStreetRoad = (s: TrackSample) => notBridge(s) && s.surface !== 'grass' && s.zone !== 'alley';
-  const hasSidewalkR = (s: TrackSample) =>
-    hasStreetRoad(s) && !network?.isNearDepotDriveway(s.basePos.x, s.basePos.z);
   const swInnerR = isSpine ? 7.2 : 6.8;
   const swOuterR = swInnerR + 3.6;
+  const hasSidewalkR = (s: TrackSample) =>
+    hasStreetRoad(s) &&
+    !network?.isNearDepotDriveway(s.basePos.x, s.basePos.z) &&
+    !isSidewalkStripBlocked(s, swInnerR, swOuterR, item.id, 0.45);
+  const swInOuter = (s: TrackSample): number => {
+    if (!network) return -9.4;
+    const dCenter = minDistToOtherStreet(s.basePos.x, s.basePos.z, item.id, 17.5);
+    if (dCenter >= 17.0) return -9.4;
+    let lo = 5.8;
+    let hi = 9.4;
+    for (let it = 0; it < 6; it++) {
+      const mid = (lo + hi) * 0.5;
+      const px = s.basePos.x - s.right.x * mid;
+      const pz = s.basePos.z - s.right.z * mid;
+      if (!isPointOnOtherRoad(px, pz, item.id, 0.0)) lo = mid;
+      else hi = mid;
+    }
+    return -lo;
+  };
+  const hasSidewalkL = (s: TrackSample) => {
+    if (!hasStreetRoad(s) || network?.isNearDepotDriveway(s.basePos.x, s.basePos.z)) return false;
+    // Keep the sidewalk whenever its curb line (-5.8) & inner 0.25 m lie outside any other roadway
+    return !isSidewalkStripBlocked(s, -6.05, -5.8, item.id, 0.05);
+  };
   if (!isSingle && !isLoop) {
     const swOut = new THREE.Mesh(
-      buildRibbonGeometry(mainTrack.samples, swInnerR, swOuterR, 0.14, 1.4, 5.0, 2, false, hasSidewalkR, false, isOpen),
+      buildRibbonGeometry(mainTrack.samples, swInnerR, swOuterR, 0.14, 1.4, 5.0, 2, false, hasSidewalkR, true, isOpen),
       swMat
     );
     swOut.receiveShadow = true;
@@ -4280,7 +4432,7 @@ export async function buildSharedWorldAsync(
           2,
           false,
           hasSidewalkR,
-          false,
+          true,
           isOpen
         ),
         curbMat
@@ -4288,12 +4440,31 @@ export async function buildSharedWorldAsync(
     );
 
     if (!isSpine) {
+      const swInY = isSecondaryBranch ? 0.138 : 0.14;
       const swIn = new THREE.Mesh(
-        buildRibbonGeometry(mainTrack.samples, -9.4, -5.8, 0.14, 1.4, 5.0, 2, false, hasStreetRoad, false, isOpen),
+        buildRibbonGeometry(mainTrack.samples, swInOuter, -5.8, swInY, 1.4, 5.0, 2, false, hasSidewalkL, true, isOpen),
         swMat
       );
       swIn.receiveShadow = true;
       root.add(swIn);
+
+      root.add(
+        new THREE.Mesh(
+          buildWallRibbon(
+            mainTrack.samples,
+            -5.8,
+            (s) => s.basePos.y + swInY,
+            (s) => s.basePos.y - 0.09,
+            2.0,
+            2,
+            true,
+            hasSidewalkL,
+            true,
+            isOpen
+          ),
+          curbMat
+        )
+      );
     }
   }
 
@@ -4424,7 +4595,8 @@ export async function buildSharedWorldAsync(
       smp.surface === 'bridge' ||
       smp.surface === 'canal_bridge' ||
       smp.surface === 'viaduct' ||
-      smp.zone === 'alley'
+      smp.zone === 'alley' ||
+      (!isSingle && smp.surface !== 'grass' && !hasSidewalkR(smp))
     ) {
       continue;
     }

@@ -269,7 +269,7 @@ export class TramAudio {
       ratio2 = 1.33;
       gainScale = 0.06;
     } else if (this.profile === 'tisu') {
-      // Iconic early-2000s thyristor-pulse (ТИСУ) hum & harmonic whine (ТК-04 «Спектр»)
+      // Iconic early-2000s thyristor-pulse (ТИСУ) hum & harmonic whine (ТК-04 «Импульс»)
       baseFreq = 118;
       spanFreq = 395;
       ratio2 = 1.414;

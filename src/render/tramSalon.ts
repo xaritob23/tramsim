@@ -748,7 +748,7 @@ export function populateStkSalon(
   return { passengers, lampMats, interiorLight, interiorLights };
 }
 
-/** Populate authentic early-2000s ТК-04 «Спектр» high-floor salon (1+2 blue contoured seats, yellow grab rails, twin ceiling lamps, step-well cutouts) */
+/** Populate authentic early-2000s ТК-04 «Импульс» high-floor salon (1+2 blue contoured seats, yellow grab rails, twin ceiling lamps, step-well cutouts) */
 export function populateTk04Salon(
   group: THREE.Group,
   floorY: number,

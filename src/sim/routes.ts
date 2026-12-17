@@ -286,7 +286,7 @@ export function classifyRoutePoint(
     if (x > -1045 && x < -515 && z < -265) {
       return { surface: 'cobble', zone: 'alley', speedLimit: 10, wear: 1.35 };
     }
-    return { surface: 'cobble', zone: 'bazaar', speedLimit: 24, wear: 1.2 };
+    return { surface: 'asphalt', zone: 'colonial', speedLimit: 26, wear: 1.15 };
   }
 
   // Suburban route №31 (Шоссе М-4 -> д. Луговая): dedicated grass/ballast right-of-way, zero signals
