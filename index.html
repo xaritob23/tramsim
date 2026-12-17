@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Карнапур Трам — 3D Симулятор</title>
+  </head>
+  <body>
+    <canvas id="sim-canvas" tabindex="0"></canvas>
+
+    <!-- Main Menu / Garage Overlay (dedicated lightweight depot showroom renders behind!) -->
+    <div id="menu-overlay" class="menu-overlay">
+      <aside class="menu-panel">
+        <header class="menu-brand">
+          <div class="brand-badge">KTC · 1889</div>
+          <div class="brand-titles">
+            <h1>КАРНАПУР ТРАМ</h1>
+            <p>3D-симулятор · 6 маршрутов · 3 моста · 3 депо</p>
+          </div>
+        </header>
+
+        <section class="menu-section">
+          <div class="section-label">Подвижной состав</div>
+          <div id="tram-list" class="card-list"></div>
+        </section>
+
+        <section class="menu-section">
+          <div class="section-label">Маршрут · 6 сквозных линий</div>
+          <div id="route-list" class="card-list"></div>
+        </section>
+
+        <section class="menu-section">
+          <div class="section-label">Погода и время</div>
+          <div id="menu-weather" class="pill-row"></div>
+        </section>
+
+        <div class="menu-detail" id="menu-detail"></div>
+
+        <footer class="menu-footer">
+          <div class="cam-pick" id="menu-cam-pick">
+            <button data-cam="chase" class="active" type="button">Снаружи</button>
+            <button data-cam="cab" type="button">Кабина</button>
+          </div>
+          <button id="btn-start" class="btn-primary" type="button">
+            Выйти на линию
+          </button>
+        </footer>
+        <div class="menu-hint">Тяните мышью и крутите колесо, чтобы осмотреть вагон в депо</div>
+      </aside>
+      <aside id="livery-drawer" class="livery-drawer hidden" aria-label="Мастерская окрасов">
+        <div class="livery-head">
+          <div>
+            <div class="livery-title">Окрас вагона</div>
+            <div id="livery-tram-sub" class="livery-sub">СТК-002</div>
+          </div>
+          <button id="btn-livery-close" class="icon-btn livery-close-btn" type="button" title="Закрыть">✕</button>
+        </div>
+
+        <div class="livery-section">
+          <div class="section-label">Цвета кузова</div>
+          <div class="livery-colors">
+            <label class="color-chip">
+              <input id="liv-primary" type="color" value="#2a4d62" />
+              <span>Основной</span>
+            </label>
+            <label class="color-chip">
+              <input id="liv-secondary" type="color" value="#e1e4e6" />
+              <span>Второй</span>
+            </label>
+            <label class="color-chip">
+              <input id="liv-stripe" type="color" value="#e58822" />
+              <span>Полоса</span>
+            </label>
+            <label class="color-chip">
+              <input id="liv-roof" type="color" value="#474f56" />
+              <span>Крыша</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="livery-section">
+          <div class="section-label">Схема окраски</div>
+          <div id="livery-patterns" class="pill-row livery-patterns"></div>
+        </div>
+
+        <div class="livery-section livery-num-row">
+          <label class="livery-field">
+            <span class="section-label">Бортовой №</span>
+            <input id="liv-fleet" type="text" maxlength="6" placeholder="002" autocomplete="off" />
+          </label>
+          <label class="livery-field livery-name-field">
+            <span class="section-label">Название</span>
+            <input id="liv-name" type="text" maxlength="24" placeholder="Мой окрас" autocomplete="off" />
+          </label>
+          <button id="btn-liv-save" class="icon-btn livery-save-btn" type="button">Сохранить</button>
+        </div>
+
+        <div class="livery-section">
+          <div class="section-label">Готовые пресеты</div>
+          <div id="livery-presets" class="livery-preset-grid"></div>
+        </div>
+
+        <div id="livery-saved-wrap" class="livery-section hidden">
+          <div class="section-label">Сохранённые окрасы</div>
+          <div id="livery-saved" class="livery-saved-list"></div>
+        </div>
+
+        <div class="livery-actions">
+          <button id="btn-liv-random" class="icon-btn" type="button">Случайный</button>
+          <button id="btn-liv-reset" class="icon-btn" type="button">Сброс</button>
+        </div>
+      </aside>
+
+      <div class="preview-bar">
+        <span class="preview-tag">ДЕПО КАРНАПУР · ОТДЕЛЬНАЯ СЦЕНА</span>
+        <button id="btn-preview-dirty" class="icon-btn preview-doors-btn hidden" type="button" title="Переключить чистый / грязный СТК-002">
+          Чистый
+        </button>
+        <button id="btn-preview-livery" class="icon-btn preview-doors-btn" type="button" title="Настроить свой окрас трамвая">
+          Окрас
+        </button>
+        <button id="btn-preview-doors" class="icon-btn preview-doors-btn" type="button">
+          Открыть двери
+        </button>
+      </div>
+    </div>
+
+    <!-- Progressive Async World Loading Overlay -->
+    <div id="loading-overlay" class="loading-overlay hidden">
+      <div class="loading-card">
+        <div class="brand-badge">KTC · 1889</div>
+        <h2>Загрузка Карнапура…</h2>
+        <div class="loading-track">
+          <div id="loading-fill" class="loading-fill"></div>
+        </div>
+        <div class="loading-meta">
+          <span id="loading-label">Подготовка маршрутов…</span>
+          <strong id="loading-pct">0%</strong>
+        </div>
+      </div>
+    </div>
+
+    <!-- In-Game HUD -->
+    <div id="hud" class="hud hidden">
+      <div class="hud-top-left">
+        <div id="hud-stop-card" class="stop-card">
+          <div class="stop-head">
+            <span id="hud-route-badge" class="enamel-num">4</span>
+            <div class="stop-meta">
+              <div id="hud-stop-name" class="stop-name">Набережная Карны</div>
+              <div id="hud-stop-sub" class="stop-sub">Следующая остановка</div>
+            </div>
+            <div id="hud-stop-dist" class="stop-dist">120 м</div>
+          </div>
+          <div id="hud-stop-prompt" class="stop-prompt hidden"></div>
+          <div id="hud-board-bar" class="board-bar hidden">
+            <div id="hud-board-fill" class="board-fill"></div>
+          </div>
+          <div class="track-status">
+            <span id="hud-surface">Асфальт</span>
+            <span class="dot">·</span>
+            <span id="hud-grade">Уклон 0.0%</span>
+            <span class="dot">·</span>
+            <span id="hud-wear">Износ пути: высокий</span>
+          </div>
+        </div>
+        <button id="hud-switch-card" class="switch-card hidden" type="button" title="Переключить стрелку (Y / Н)">
+          <span id="hud-sw-arrow" class="sw-arrow">↑</span>
+          <span class="sw-body">
+            <span id="hud-sw-title" class="sw-title">Стрелка · Прямо</span>
+            <span id="hud-sw-sub" class="sw-sub">Нажмите Y для выбора пути</span>
+            <span id="hud-sw-branches" class="sw-branches hidden"></span>
+          </span>
+          <span id="hud-sw-dist" class="sw-dist">48 м</span>
+          <kbd class="sw-kbd">Y</kbd>
+        </button>
+        <div id="hud-service-card" class="stop-card service-card hidden">
+          <div class="stop-head">
+            <span id="hud-srv-badge" class="enamel-num srv-badge">С-04</span>
+            <div class="stop-meta">
+              <div id="hud-srv-title" class="stop-name">Обрыв подвеса КС</div>
+              <div id="hud-srv-loc" class="stop-sub">Диспетчер · Площадь Ратуши</div>
+            </div>
+            <div id="hud-srv-dist" class="stop-dist">120 м</div>
+          </div>
+          <div id="hud-srv-prompt" class="stop-prompt"></div>
+          <div id="hud-srv-bar" class="board-bar hidden">
+            <div id="hud-srv-fill" class="board-fill srv-fill"></div>
+          </div>
+          <div class="track-status">
+            <span id="hud-srv-next">Далее: осмотр</span>
+            <span class="dot">·</span>
+            <span id="hud-srv-wear">Путь: изношен</span>
+          </div>
+        </div>
+        <div id="hud-signal-warn" class="signal-warn hidden">
+          <span class="sig-dot"></span>
+          <span>Красный сигнал · <strong id="hud-signal-dist">0 м</strong></span>
+        </div>
+      </div>
+
+      <div class="hud-top-center">
+        <div id="hud-alert" class="hud-alert hidden"></div>
+        <div id="free-cam-hint" class="free-cam-hint hidden">
+          Свободная камера · <kbd>WASD</kbd> полёт · <kbd>Q/E</kbd> высота · <kbd>Shift</kbd> ×3 · колесо <strong id="free-cam-speed">24</strong> м/с · <kbd>F</kbd> выход
+        </div>
+      </div>
+
+      <div class="hud-top-right">
+        <div class="hud-actions">
+          <button id="btn-weather" class="icon-btn" type="button" title="Сменить погоду (M)">День</button>
+          <button id="btn-mute" class="icon-btn" type="button" title="Звук (U)">Звук</button>
+          <button id="btn-hide-hud" class="icon-btn" type="button" title="Скрыть / показать интерфейс (I / F1)">GUI</button>
+          <button id="btn-help" class="icon-btn" type="button" title="Управление (H)">?</button>
+          <button id="btn-pause" class="icon-btn" type="button" title="Меню / Депо (Esc)">Депо</button>
+        </div>
+        <div class="minimap-wrap">
+          <canvas id="minimap" width="212" height="152"></canvas>
+          <div class="minimap-tag">КАРНАПУР · 8 УЗЛОВ · 3 МОСТА →</div>
+        </div>
+        <div class="stats-strip">
+          <div><span class="st-k" id="hud-pax-label">Пасс.</span><strong id="hud-pax">10/68</strong></div>
+          <div id="hud-repairs-cell" class="hidden"><span class="st-k">Авар.</span><strong id="hud-repairs">0</strong></div>
+          <div><span class="st-k">Очки</span><strong id="hud-score">0</strong></div>
+          <div><span class="st-k">Ход</span><strong id="hud-comfort">100%</strong></div>
+        </div>
+      </div>
+
+      <div id="hud-help-box" class="help-box hidden">
+        <div class="help-title">Управление (работает в RU/EN раскладке)</div>
+        <div class="help-grid">
+          <kbd>W / S</kbd><span>Контроллер хода / тормоза</span>
+          <kbd>X</kbd><span>Выбег (0)</span>
+          <kbd>Space</kbd><span>Экстренный тормоз</span>
+          <kbd>R</kbd><span>Реверс (Вперёд / Назад)</span>
+          <kbd>E</kbd><span>Все двери справа (открыть / закрыть)</span>
+          <kbd>6–9</kbd><span>Двери по отдельности (Д1–Д4)</span>
+          <kbd>G</kbd><span>Звонок / тифон СВ-04</span>
+          <kbd>L / K</kbd><span>Фары (выкл / ближ. / дальн.) / Дворники</span>
+          <kbd>P</kbd><span>Поднять / опустить пантограф (токоприёмник)</span>
+          <kbd>Y</kbd><span>Перевести ближайшую стрелку (цикл 2/3 направлений)</span>
+          <kbd>C / 1–5</kbd><span>Смена камеры (С в RU раскладке)</span>
+          <kbd>F / 0</kbd><span>Свободная камера (полёт по карте)</span>
+          <kbd>Мышь</kbd><span>Обзор и зум колёсиком</span>
+          <kbd>T / Z</kbd><span>СВ-04: Вышка КС / Шлифовка рельсов</span>
+          <kbd>Q / O</kbd><span>СВ-04: Маячки / Прожектор вышки</span>
+          <kbd>N</kbd><span>СВ-04: Свободный ход по карте (WASD) / на рельсы</span>
+          <kbd>I / F1</kbd><span>Скрыть или вернуть интерфейс (GUI)</span>
+          <kbd>M / U</kbd><span>Погода / Звук</span>
+          <kbd>Esc</kbd><span>Пауза / Сменить вагон</span>
+        </div>
+      </div>
+
+      <div class="hud-bottom-left">
+        <div class="cam-strip" id="hud-cams">
+          <button data-cam="0" type="button"><kbd>1</kbd>Кабина</button>
+          <button data-cam="1" type="button"><kbd>2</kbd>Сзади</button>
+          <button data-cam="2" type="button"><kbd>3</kbd>Орбита</button>
+          <button data-cam="3" type="button"><kbd>4</kbd>Тележка</button>
+          <button data-cam="4" id="cam-btn-tower" class="hidden" type="button"><kbd>5</kbd>Вышка</button>
+          <button id="cam-btn-free" type="button" title="Свободная камера (F / 0)"><kbd>F</kbd>Своб.</button>
+          <button id="cam-btn-cycle" class="cam-cycle-btn" type="button" title="Сменить камеру (C / С)"><kbd>C</kbd>↻</button>
+        </div>
+        <div class="door-pills hidden" id="hud-door-pills" aria-label="Двери по отдельности"></div>
+        <div class="service-strip hidden" id="service-strip">
+          <button id="srv-free" class="sys-btn srv-btn" type="button" title="Свободный съезд с рельсов / возврат на путь (N / Т)"><kbd>N</kbd><span>Своб. ход</span></button>
+          <button id="srv-tower" class="sys-btn srv-btn" type="button"><kbd>T</kbd><span>Вышка</span></button>
+          <button id="srv-grinder" class="sys-btn srv-btn" type="button"><kbd>Z</kbd><span>Шлифовка</span></button>
+          <button id="srv-beacons" class="sys-btn srv-btn" type="button"><kbd>Q</kbd><span>Маячки</span></button>
+          <button id="srv-flood" class="sys-btn srv-btn" type="button"><kbd>O</kbd><span>Прожектор</span></button>
+        </div>
+        <div class="sys-strip">
+          <button id="sys-doors" class="sys-btn" type="button"><kbd>E</kbd><span>Двери</span></button>
+          <button id="sys-bell" class="sys-btn" type="button"><kbd>G</kbd><span>Звонок</span></button>
+          <button id="sys-lights" class="sys-btn" type="button"><kbd>L</kbd><span>Фары</span></button>
+          <button id="sys-switch" class="sys-btn" type="button" title="Перевести ближайшую стрелку (Y)"><kbd>Y</kbd><span>Стрелка</span></button>
+          <button id="sys-panto" class="sys-btn active" type="button" title="Поднять / опустить токоприёмник (P / З)"><kbd>P</kbd><span>Пантогр.</span></button>
+          <button id="sys-wipers" class="sys-btn" type="button"><kbd>K</kbd><span>Щётки</span></button>
+          <button id="sys-rev" class="sys-btn" type="button"><kbd>R</kbd><span>ВП</span></button>
+        </div>
+      </div>
+
+      <div class="hud-bottom-right">
+        <div class="dash-cluster">
+          <div class="speed-row">
+            <div id="hud-limit" class="speed-limit">30</div>
+            <div class="speed-readout">
+              <span id="hud-speed" class="speed-val">0</span>
+              <span class="speed-unit">км/ч</span>
+            </div>
+            <div class="tram-mini-label">
+              <div id="hud-tram-name">СТК-002</div>
+              <div id="hud-laps">Круг 1</div>
+            </div>
+          </div>
+          <div class="notch-bar" id="hud-notches">
+            <button data-notch="-4" class="n-emerg" type="button">Э</button>
+            <button data-notch="-3" class="n-brake" type="button">Т3</button>
+            <button data-notch="-2" class="n-brake" type="button">Т2</button>
+            <button data-notch="-1" class="n-brake" type="button">Т1</button>
+            <button data-notch="0" class="n-zero active" type="button">0</button>
+            <button data-notch="1" class="n-pwr" type="button">Х1</button>
+            <button data-notch="2" class="n-pwr" type="button">Х2</button>
+            <button data-notch="3" class="n-pwr" type="button">Х3</button>
+            <button data-notch="4" class="n-pwr" type="button">Х4</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Always-accessible subtle restore pill & brief toast when GUI is hidden (I / F1) -->
+    <button id="btn-show-hud" class="show-hud-btn" type="button" title="Вернуть интерфейс (I / F1)">
+      Показать GUI <kbd>I</kbd>
+    </button>
+    <div id="hud-hidden-toast" class="hud-hidden-toast hidden">
+      Интерфейс скрыт · нажмите <kbd>I</kbd> или <kbd>F1</kbd>, чтобы вернуть
+    </div>
+
+    <!-- Pause Modal -->
+    <div id="pause-overlay" class="pause-overlay hidden">
+      <div class="pause-card">
+        <h2>Пауза · Смена</h2>
+        <div id="pause-summary" class="pause-summary"></div>
+        <div class="pause-weather">
+          <div class="section-label">Погода</div>
+          <div id="pause-weather-row" class="pill-row"></div>
+        </div>
+        <div class="pause-btns">
+          <button id="btn-resume" class="btn-primary" type="button">Продолжить</button>
+          <button id="btn-restart" class="btn-secondary" type="button">Сначала маршрута</button>
+          <button id="btn-to-menu" class="btn-secondary" type="button">В депо (сменить трамвай / маршрут)</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
