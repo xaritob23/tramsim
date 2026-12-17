@@ -1,0 +1,4225 @@
+import * as THREE from 'three';
+import type { RouteId, SurfaceType, TrackSample } from '../types';
+import {
+  CANAL_BRIDGE,
+  FOREST_LAKE,
+  getCanalElevation,
+  getForestElevation,
+  getMainBridgeElevation,
+  MAIN_BRIDGE,
+  NO_SIGNAL_ZONES,
+  ROUTE_ORDER,
+  ROUTE_SPECS,
+  WORLD_LANDMARKS,
+} from '../sim/routes';
+import {
+  getSignalAspect,
+  TRACK_GAUGE,
+  TrackSpline,
+  TrackSwitchLink,
+  WIRE_BASE_HEIGHT,
+} from '../sim/track';
+import type { DepotDef, NetworkSwitch, TramNetwork } from '../sim/network';
+import { makeSignTexture, TextureLibrary } from './textures';
+import type { RouteTrackBundle } from './traffic';
+import { ChunkGrid, mergeStaticGroup, yieldFrame } from './meshBatcher';
+
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export interface SignalVisual {
+  id: string;
+  cycleSec: number;
+  phaseSec: number;
+  redMat: THREE.MeshBasicMaterial;
+  yellowMat: THREE.MeshBasicMaterial;
+  greenMat: THREE.MeshBasicMaterial;
+}
+
+export interface StopVisual {
+  id: string;
+  s: number;
+  markerMat: THREE.MeshBasicMaterial;
+  markerMesh: THREE.Mesh;
+  passengers: THREE.Object3D[];
+}
+
+export interface Crow {
+  mesh: THREE.Group;
+  leftWing: THREE.Mesh;
+  rightWing: THREE.Mesh;
+  cx: number;
+  cz: number;
+  radius: number;
+  height: number;
+  speed: number;
+  phase: number;
+}
+
+export interface SwitchVisual {
+  link?: TrackSwitchLink;
+  netSwitch?: NetworkSwitch;
+  bladeLeft: THREE.Group;
+  bladeRight: THREE.Group;
+  straightMat: THREE.MeshBasicMaterial;
+  divertMat: THREE.MeshBasicMaterial;
+  leftMat?: THREE.MeshBasicMaterial;
+  rightMat?: THREE.MeshBasicMaterial;
+  /** Optional per-branch route-number strip meshes (only active branch visible) */
+  branchPlates?: THREE.Object3D[];
+}
+
+export interface WorldObstacle {
+  x: number;
+  z: number;
+  r: number;
+}
+
+export interface WorldHandles {
+  root: THREE.Group;
+  waterMeshes: THREE.Mesh[];
+  waterTex: THREE.Texture;
+  facadeMats: THREE.MeshStandardMaterial[];
+  lampBulbMat: THREE.MeshBasicMaterial;
+  wetRoadMats: THREE.MeshStandardMaterial[];
+  puddleMat: THREE.MeshStandardMaterial;
+  signals: SignalVisual[];
+  switches: SwitchVisual[];
+  stops: StopVisual[];
+  stopsByRoute: Map<RouteId, StopVisual[]>;
+  crows: Crow[];
+  obstacles: WorldObstacle[];
+  extraTextures: THREE.Texture[];
+  chunkGrid: ChunkGrid;
+  update: (
+    tSec: number,
+    dt: number,
+    darkness: number,
+    wetness: number,
+    activeRouteId: RouteId,
+    nextStopIdx: number,
+    distToNextStop: number,
+    inStopZone: boolean,
+    stopServed: boolean,
+    cameraPos?: THREE.Vector3,
+    playerPos?: THREE.Vector3
+  ) => void;
+  dispose: () => void;
+}
+
+interface DepotGateVisual {
+  gateWorldPos: THREE.Vector3;
+  leftPivot: THREE.Group;
+  rightPivot: THREE.Group;
+  lampMat: THREE.MeshBasicMaterial;
+  progress: number;
+}
+
+const WORLD_UP = new THREE.Vector3(0, 1, 0);
+
+/** Collects box struts into a single InstancedMesh for ultra-fast riveted steel bridges & cranes */
+class StrutBatch {
+  private matrices: THREE.Matrix4[] = [];
+  private _mid = new THREE.Vector3();
+  private _dir = new THREE.Vector3();
+  private _quat = new THREE.Quaternion();
+  private _scale = new THREE.Vector3();
+  private _up = new THREE.Vector3(0, 1, 0);
+
+  public add(a: THREE.Vector3, b: THREE.Vector3, w: number, d = w): void {
+    this._dir.subVectors(b, a);
+    const len = this._dir.length();
+    if (len < 0.02) return;
+    this._mid.addVectors(a, b).multiplyScalar(0.5);
+    this._dir.divideScalar(len);
+    if (Math.abs(this._dir.y) > 0.9999) {
+      this._quat.setFromAxisAngle(new THREE.Vector3(1, 0, 0), this._dir.y > 0 ? 0 : Math.PI);
+    } else {
+      this._quat.setFromUnitVectors(this._up, this._dir);
+    }
+    this._scale.set(w, len, d);
+    const m = new THREE.Matrix4().compose(this._mid, this._quat, this._scale);
+    this.matrices.push(m);
+  }
+
+  public build(mat: THREE.Material, castShadow = false): THREE.InstancedMesh {
+    const geo = new THREE.BoxGeometry(1, 1, 1);
+    const inst = new THREE.InstancedMesh(geo, mat, Math.max(1, this.matrices.length));
+    for (let i = 0; i < this.matrices.length; i++) {
+      inst.setMatrixAt(i, this.matrices[i]);
+    }
+    inst.count = this.matrices.length;
+    inst.instanceMatrix.needsUpdate = true;
+    inst.castShadow = castShadow;
+    inst.receiveShadow = true;
+    return inst;
+  }
+}
+
+/** Builds a continuous custom ribbon BufferGeometry following a track's samples */
+function buildRibbonGeometry(
+  samples: TrackSample[],
+  offsetA: number | ((s: TrackSample) => number),
+  offsetB: number | ((s: TrackSample) => number),
+  yOffset: number | ((s: TrackSample) => number),
+  uvRepeatU: number,
+  uvMetersPerV: number,
+  stride: number,
+  useWornPos: boolean,
+  predicate?: (s: TrackSample) => boolean,
+  requireBoth = false,
+  isOpen = false
+): THREE.BufferGeometry {
+  const n = samples.length;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  const getA = typeof offsetA === 'function' ? offsetA : () => offsetA;
+  const getB = typeof offsetB === 'function' ? offsetB : () => offsetB;
+  const getY = typeof yOffset === 'function' ? yOffset : () => yOffset;
+
+  const p0L = new THREE.Vector3();
+  const p0R = new THREE.Vector3();
+  const p1L = new THREE.Vector3();
+  const p1R = new THREE.Vector3();
+
+  let vertCount = 0;
+  const maxI = isOpen ? n - 1 : n;
+  for (let i = 0; i < maxI; i += stride) {
+    const s0 = samples[i];
+    const j = isOpen ? Math.min(n - 1, i + stride) : (i + stride) % n;
+    if (j === i) continue;
+    const s1 = samples[j];
+    if (predicate && (!predicate(s0) || (requireBoth && !predicate(s1)))) continue;
+
+    const base0 = useWornPos ? s0.pos : s0.basePos;
+    const base1 = useWornPos ? s1.pos : s1.basePos;
+    const a0 = getA(s0);
+    const b0 = getB(s0);
+    const a1 = getA(s1);
+    const b1 = getB(s1);
+    const y0 = getY(s0);
+    const y1 = getY(s1);
+
+    const roll0 = useWornPos ? Math.sin(s0.roll) : 0;
+    const roll1 = useWornPos ? Math.sin(s1.roll) : 0;
+
+    p0L.copy(base0).addScaledVector(s0.right, a0).addScaledVector(s0.up, y0 - a0 * roll0);
+    p0R.copy(base0).addScaledVector(s0.right, b0).addScaledVector(s0.up, y0 - b0 * roll0);
+    p1L.copy(base1).addScaledVector(s1.right, a1).addScaledVector(s1.up, y1 - a1 * roll1);
+    p1R.copy(base1).addScaledVector(s1.right, b1).addScaledVector(s1.up, y1 - b1 * roll1);
+
+    positions.push(
+      p0L.x, p0L.y, p0L.z,
+      p0R.x, p0R.y, p0R.z,
+      p1L.x, p1L.y, p1L.z,
+      p1R.x, p1R.y, p1R.z
+    );
+
+    const v0 = s0.s / uvMetersPerV;
+    const v1 = (s1.s < s0.s ? s1.s + (n * (samples[1].s - samples[0].s)) : s1.s) / uvMetersPerV;
+    uvs.push(0, v0, uvRepeatU, v0, 0, v1, uvRepeatU, v1);
+
+    // CCW winding when viewed from +Y (normals pointing +Y!): (0L, 0R, 1L) and (1L, 0R, 1R)
+    indices.push(
+      vertCount + 0, vertCount + 1, vertCount + 2,
+      vertCount + 2, vertCount + 1, vertCount + 3
+    );
+    vertCount += 4;
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Builds a vertical retaining/curb ribbon dropping from topY to bottomY */
+function buildWallRibbon(
+  samples: TrackSample[],
+  offsetRight: number,
+  topYFn: (s: TrackSample) => number,
+  botYFn: (s: TrackSample) => number,
+  uvMeters: number,
+  stride: number,
+  faceOutward: boolean,
+  predicate: (s: TrackSample) => boolean,
+  useWornPos = false,
+  isOpen = false
+): THREE.BufferGeometry {
+  const n = samples.length;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  let vc = 0;
+
+  const maxI = isOpen ? n - 1 : n;
+  for (let i = 0; i < maxI; i += stride) {
+    const s0 = samples[i];
+    if (!predicate(s0)) continue;
+    const j = isOpen ? Math.min(n - 1, i + stride) : (i + stride) % n;
+    if (j === i) continue;
+    const s1 = samples[j];
+
+    const p0 = useWornPos ? s0.pos : s0.basePos;
+    const p1 = useWornPos ? s1.pos : s1.basePos;
+    const x0 = p0.x + s0.right.x * offsetRight;
+    const z0 = p0.z + s0.right.z * offsetRight;
+    const x1 = p1.x + s1.right.x * offsetRight;
+    const z1 = p1.z + s1.right.z * offsetRight;
+
+    const t0 = topYFn(s0);
+    const b0 = botYFn(s0);
+    const t1 = topYFn(s1);
+    const b1 = botYFn(s1);
+
+    positions.push(x0, t0, z0, x0, b0, z0, x1, t1, z1, x1, b1, z1);
+    const u0 = s0.s / uvMeters;
+    const u1 = u0 + stride * (samples[1].s - samples[0].s) / uvMeters;
+    const h0 = Math.max(0.2, (t0 - b0) / uvMeters);
+    uvs.push(u0, h0, u0, 0, u1, h0, u1, 0);
+
+    if (faceOutward) {
+      indices.push(vc, vc + 1, vc + 2, vc + 2, vc + 1, vc + 3);
+    } else {
+      indices.push(vc, vc + 2, vc + 1, vc + 2, vc + 3, vc + 1);
+    }
+    vc += 4;
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Builds aged 3D grooved twin rails (worn head + rusty web + dark flangeway groove) */
+function buildAgedRails(
+  root: THREE.Group,
+  track: TrackSpline,
+  tex: TextureLibrary,
+  rng: () => number,
+  stride = 1,
+  skipTrough = false
+): void {
+  const isOpen = track.isOpen;
+  const hg = TRACK_GAUGE * 0.5;
+  const railTopMat = new THREE.MeshStandardMaterial({
+    map: tex.railTop,
+    roughness: 0.34,
+    metalness: 0.84,
+    polygonOffset: skipTrough,
+    polygonOffsetFactor: -1,
+  });
+  const rustMat = new THREE.MeshStandardMaterial({
+    map: tex.rustMetal,
+    color: '#8c4b28',
+    roughness: 0.88,
+    metalness: 0.52,
+  });
+  const grooveMat = new THREE.MeshStandardMaterial({
+    color: '#1b140f',
+    roughness: 0.96,
+    metalness: 0.1,
+  });
+
+  // Flanking weathered cobble/mortar railbed trough band — strictly on flat street asphalt (NEVER on bridges/viaducts!)
+  const troughMat = new THREE.MeshStandardMaterial({
+    map: tex.cobble.map,
+    bumpMap: tex.cobble.bumpMap,
+    bumpScale: 0.03,
+    color: '#7a7062',
+    roughness: 0.84,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  if (!skipTrough) {
+    const troughGeo = buildRibbonGeometry(
+      track.samples,
+      -hg - 0.34,
+      hg + 0.34,
+      -0.066,
+      0.75,
+      3.6,
+      Math.max(1, stride),
+      false,
+      (s) => s.surface === 'asphalt',
+      true,
+      isOpen
+    );
+    const troughMesh = new THREE.Mesh(troughGeo, troughMat);
+    troughMesh.name = 'cobble_trough';
+    troughMesh.receiveShadow = true;
+    root.add(troughMesh);
+  }
+
+  for (const side of [-1, 1] as const) {
+    const c = side * hg;
+    // Worn metallic-rusty railhead top (sits cleanly at y = +0.018 above worn centerline)
+    const headGeo = buildRibbonGeometry(
+      track.samples,
+      c - 0.048,
+      c + 0.048,
+      skipTrough ? 0.019 : 0.018,
+      1,
+      2.2,
+      stride,
+      true,
+      undefined,
+      false,
+      isOpen
+    );
+    const headMesh = new THREE.Mesh(headGeo, railTopMat);
+    headMesh.receiveShadow = true;
+    root.add(headMesh);
+
+    // Outer & inner vertical rusty rail webs (visible depth & rust!)
+    const webOut = buildWallRibbon(
+      track.samples,
+      c + side * 0.046,
+      (s) => s.pos.y + 0.016 - c * Math.sin(s.roll),
+      (s) => s.pos.y - 0.095 - c * Math.sin(s.roll),
+      1.6,
+      Math.max(1, stride),
+      side > 0,
+      () => true,
+      true,
+      isOpen
+    );
+    root.add(new THREE.Mesh(webOut, rustMat));
+
+    const webIn = buildWallRibbon(
+      track.samples,
+      c - side * 0.046,
+      (s) => s.pos.y + 0.016 - c * Math.sin(s.roll),
+      (s) => s.pos.y - 0.095 - c * Math.sin(s.roll),
+      1.6,
+      Math.max(1, stride),
+      side < 0,
+      () => true,
+      true,
+      isOpen
+    );
+    root.add(new THREE.Mesh(webIn, rustMat));
+
+    // Rusty raised outer check lip + dark mud-filled flangeway groove inside rail on embedded tracks
+    const gA = side > 0 ? c - 0.125 : c + 0.048;
+    const gB = side > 0 ? c - 0.048 : c + 0.125;
+    const grooveGeo = buildRibbonGeometry(
+      track.samples,
+      gA,
+      gB,
+      -0.002,
+      1,
+      2.0,
+      Math.max(1, stride),
+      true,
+      (s) => s.surface !== 'grass',
+      false,
+      isOpen
+    );
+    root.add(new THREE.Mesh(grooveGeo, grooveMat));
+
+    // Rusty check-rail outer shoulder
+    const rA = side > 0 ? c - 0.158 : c + 0.125;
+    const rB = side > 0 ? c - 0.125 : c + 0.158;
+    const checkGeo = buildRibbonGeometry(
+      track.samples,
+      rA,
+      rB,
+      0.009,
+      1,
+      1.8,
+      Math.max(1, stride),
+      true,
+      (s) => s.surface !== 'grass',
+      false,
+      isOpen
+    );
+    root.add(new THREE.Mesh(checkGeo, rustMat));
+  }
+
+  // Instanced crooked rotting timber sleepers on grass/depot/canal stretches + exposed patches
+  const sleeperMats: THREE.Matrix4[] = [];
+  const jointMats: THREE.Matrix4[] = [];
+  const dummy = new THREE.Object3D();
+  const q = new THREE.Quaternion();
+  const m4 = new THREE.Matrix4();
+  const negFwd = new THREE.Vector3();
+
+  for (let s = 0; s < track.totalLength; s += 0.78) {
+    const smp = track.sample(s);
+    const isExposed =
+      smp.surface === 'grass' ||
+      (smp.surface === 'cobble' && smp.roughness > 0.78 && rng() < 0.08);
+    if (!isExposed) continue;
+    dummy.position.copy(smp.pos).addScaledVector(smp.up, -0.075);
+    negFwd.copy(smp.forward).negate();
+    m4.makeBasis(smp.right, smp.up, negFwd);
+    q.setFromRotationMatrix(m4);
+    dummy.quaternion.copy(q);
+    // Crooked old Karnapur timber sleepers!
+    dummy.rotateY((rng() - 0.5) * 0.14);
+    dummy.rotateZ(-smp.roll + (rng() - 0.5) * 0.06);
+    dummy.scale.set(0.92 + rng() * 0.16, 1, 0.85 + rng() * 0.3);
+    dummy.updateMatrix();
+    sleeperMats.push(dummy.matrix.clone());
+  }
+
+  if (sleeperMats.length > 0) {
+    const slGeo = new THREE.BoxGeometry(2.22, 0.11, 0.22);
+    const slMat = new THREE.MeshStandardMaterial({
+      map: tex.sleeperWood,
+      color: '#6b533e',
+      roughness: 0.94,
+    });
+    const inst = new THREE.InstancedMesh(slGeo, slMat, sleeperMats.length);
+    for (let i = 0; i < sleeperMats.length; i++) inst.setMatrixAt(i, sleeperMats[i]);
+    inst.receiveShadow = true;
+    root.add(inst);
+  }
+
+  // Instanced visible bolted rusty fishplates / joint seams every jointSpacing
+  for (let j = 0; j < track.jointCount; j++) {
+    const smp = track.sample(j * track.jointSpacing);
+    for (const side of [-1, 1] as const) {
+      dummy.position
+        .copy(smp.pos)
+        .addScaledVector(smp.right, side * hg)
+        .addScaledVector(smp.up, 0.01 - side * hg * Math.sin(smp.roll));
+      negFwd.copy(smp.forward).negate();
+      m4.makeBasis(smp.right, smp.up, negFwd);
+      dummy.quaternion.setFromRotationMatrix(m4);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      jointMats.push(dummy.matrix.clone());
+    }
+  }
+  if (jointMats.length > 0) {
+    const jGeo = new THREE.BoxGeometry(0.16, 0.03, 0.52);
+    const jMat = new THREE.MeshStandardMaterial({
+      color: '#4e2410',
+      roughness: 0.92,
+      metalness: 0.55,
+    });
+    const inst = new THREE.InstancedMesh(jGeo, jMat, jointMats.length);
+    for (let i = 0; i < jointMats.length; i++) inst.setMatrixAt(i, jointMats[i]);
+    root.add(inst);
+  }
+}
+
+/** Builds crooked traction poles, cantilever arms, sagging contact wire & tangled city cables */
+function buildCatenary(
+  root: THREE.Group,
+  track: TrackSpline,
+  tex: TextureLibrary,
+  rng: () => number,
+  poleOffsetRight: number | ((s: TrackSample) => number),
+  lampBulbMat: THREE.MeshBasicMaterial,
+  addCityWires: boolean,
+  skipPolesPredicate?: (s: TrackSample) => boolean,
+  isForestWood = false
+): void {
+  const poleMat = isForestWood
+    ? new THREE.MeshStandardMaterial({
+        color: '#533d29',
+        map: tex.sleeperWood,
+        roughness: 0.94,
+        metalness: 0.05,
+      })
+    : new THREE.MeshStandardMaterial({
+        color: '#465047',
+        map: tex.rustMetal,
+        roughness: 0.86,
+        metalness: 0.55,
+      });
+  const wireMat = new THREE.LineBasicMaterial({ color: '#1b1a18' });
+
+  // Main sagging contact wire along track centerline
+  const wirePts: THREE.Vector3[] = [];
+  for (let i = 0; i < track.count; i += 2) {
+    const s = track.samples[i];
+    wirePts.push(new THREE.Vector3(s.basePos.x, s.wireY, s.basePos.z));
+  }
+  if (track.isOpen) {
+    const last = track.samples[track.count - 1];
+    wirePts.push(new THREE.Vector3(last.basePos.x, last.wireY, last.basePos.z));
+  } else {
+    wirePts.push(wirePts[0].clone());
+  }
+  const wireGeo = new THREE.BufferGeometry().setFromPoints(wirePts);
+  root.add(new THREE.Line(wireGeo, wireMat));
+
+  // Secondary messenger wire above contact wire
+  const msgPts: THREE.Vector3[] = [];
+  for (let i = 0; i < track.count; i += 4) {
+    const s = track.samples[i];
+    const poleFrac = (s.s % track.poleSpacing) / track.poleSpacing;
+    const msgY = s.basePos.y + 6.32 - Math.sin(poleFrac * Math.PI) * 0.42;
+    msgPts.push(new THREE.Vector3(s.basePos.x, msgY, s.basePos.z));
+  }
+  if (track.isOpen) {
+    const last = track.samples[track.count - 1];
+    msgPts.push(new THREE.Vector3(last.basePos.x, last.basePos.y + 6.32, last.basePos.z));
+  } else {
+    msgPts.push(msgPts[0].clone());
+  }
+  root.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(msgPts), wireMat));
+
+  // Poles, bracket arms & streetlamp bulbs
+  const poleMatrices: THREE.Matrix4[] = [];
+  const armMatrices: THREE.Matrix4[] = [];
+  const bulbMatrices: THREE.Matrix4[] = [];
+  const tangledPts: number[] = [];
+
+  const dummy = new THREE.Object3D();
+  const m4 = new THREE.Matrix4();
+  const negFwd = new THREE.Vector3();
+  const poleTops: THREE.Vector3[] = [];
+
+  for (let p = 0; p < track.poleCount; p++) {
+    const smp = track.sample(p * track.poleSpacing);
+    if (skipPolesPredicate && skipPolesPredicate(smp)) continue;
+
+    const isBridge = smp.surface === 'bridge' || smp.surface === 'canal_bridge';
+    const rawOffset = typeof poleOffsetRight === 'function' ? poleOffsetRight(smp) : poleOffsetRight;
+    const effOffset = smp.surface === 'viaduct' ? 7.35 : rawOffset;
+    const px = smp.basePos.x + smp.right.x * effOffset;
+    const pz = smp.basePos.z + smp.right.z * effOffset;
+    const py = smp.basePos.y;
+    const h = 7.4;
+
+    if (!isBridge) {
+      dummy.position.set(px, py + h * 0.5, pz);
+      negFwd.copy(smp.forward).negate();
+      m4.makeBasis(smp.right, WORLD_UP, negFwd);
+      dummy.quaternion.setFromRotationMatrix(m4);
+      // Authentic leaning crooked Karnapur iron poles!
+      dummy.rotateZ((rng() - 0.5) * 0.065);
+      dummy.rotateX((rng() - 0.5) * 0.05);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      poleMatrices.push(dummy.matrix.clone());
+
+      // Cantilever arm reaching back over track centerline (x = -effOffset)
+      const armLen = Math.abs(effOffset) + 0.5;
+      const midX = smp.basePos.x + smp.right.x * (effOffset * 0.5);
+      const midZ = smp.basePos.z + smp.right.z * (effOffset * 0.5);
+      dummy.position.set(midX, py + 5.75, midZ);
+      dummy.quaternion.setFromRotationMatrix(m4);
+      dummy.scale.set(armLen, 1, 1);
+      dummy.updateMatrix();
+      armMatrices.push(dummy.matrix.clone());
+
+      // Warm sodium streetlamp bulb mounted halfway out toward street (skipped on rustic forest line!)
+      if (!isForestWood && smp.surface !== 'grass') {
+        const lx = smp.basePos.x + smp.right.x * (effOffset * 0.72);
+        const lz = smp.basePos.z + smp.right.z * (effOffset * 0.72);
+        dummy.position.set(lx, py + 6.95, lz);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        bulbMatrices.push(dummy.matrix.clone());
+      }
+
+      poleTops.push(new THREE.Vector3(px, py + 5.2, pz));
+
+      // Chaotic tangled utility cables between poles & nearby buildings in dense zones
+      if (
+        addCityWires &&
+        smp.surface !== 'grass' &&
+        (smp.zone === 'bazaar' ||
+          smp.zone === 'college' ||
+          smp.zone === 'colonial' ||
+          smp.zone === 'esplanade')
+      ) {
+        for (let k = 0; k < 2; k++) {
+          const bx = px + smp.right.x * (4.2 + rng() * 2.8) + smp.forward.x * (rng() - 0.5) * 9;
+          const bz = pz + smp.right.z * (4.2 + rng() * 2.8) + smp.forward.z * (rng() - 0.5) * 9;
+          const by = py + 5.6 + rng() * 4.2;
+          const sy = py + 4.9 + rng() * 1.1;
+          const mx = (px + bx) * 0.5;
+          const mz = (pz + bz) * 0.5;
+          const my = (sy + by) * 0.5 - (0.65 + rng() * 0.9);
+          tangledPts.push(px, sy, pz, mx, my, mz, mx, my, mz, bx, by, bz);
+        }
+      }
+    }
+  }
+
+  // Drooping power cables linking consecutive poles
+  if (addCityWires && poleTops.length > 2) {
+    for (let i = 0; i < poleTops.length; i++) {
+      if (track.isOpen && i === poleTops.length - 1) continue;
+      const a = poleTops[i];
+      const b = poleTops[(i + 1) % poleTops.length];
+      if (a.distanceTo(b) > 40) continue;
+      for (let strand = 0; strand < 2; strand++) {
+        const dy = strand * 0.35;
+        const sag = 0.8 + strand * 0.45 + rng() * 0.4;
+        const mx = (a.x + b.x) * 0.5;
+        const my = (a.y + b.y) * 0.5 + dy - sag;
+        const mz = (a.z + b.z) * 0.5;
+        tangledPts.push(a.x, a.y + dy, a.z, mx, my, mz, mx, my, mz, b.x, b.y + dy, b.z);
+      }
+    }
+  }
+
+  if (poleMatrices.length > 0) {
+    const pInst = new THREE.InstancedMesh(
+      new THREE.CylinderGeometry(0.09, 0.16, 7.4, 7),
+      poleMat,
+      poleMatrices.length
+    );
+    for (let i = 0; i < poleMatrices.length; i++) pInst.setMatrixAt(i, poleMatrices[i]);
+    pInst.castShadow = true;
+    root.add(pInst);
+
+    const aInst = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(1, 0.09, 0.09),
+      poleMat,
+      armMatrices.length
+    );
+    for (let i = 0; i < armMatrices.length; i++) aInst.setMatrixAt(i, armMatrices[i]);
+    root.add(aInst);
+
+    const bInst = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(0.45, 0.16, 0.24),
+      lampBulbMat,
+      bulbMatrices.length
+    );
+    for (let i = 0; i < bulbMatrices.length; i++) bInst.setMatrixAt(i, bulbMatrices[i]);
+    root.add(bInst);
+  }
+
+  if (tangledPts.length > 0) {
+    const tGeo = new THREE.BufferGeometry();
+    tGeo.setAttribute('position', new THREE.Float32BufferAttribute(tangledPts, 3));
+    root.add(new THREE.LineSegments(tGeo, new THREE.LineBasicMaterial({ color: '#141414' })));
+  }
+}
+
+/** Iconic rusted riveted cantilever steel Karna Bridge over the Karna River */
+function buildMainBridge(
+  root: THREE.Group,
+  tex: TextureLibrary,
+  extraTextures: THREE.Texture[],
+  waterMeshes: THREE.Mesh[],
+  wetRoadMats: THREE.MeshStandardMaterial[],
+  lampBulbMat: THREE.MeshBasicMaterial
+): void {
+  const {
+    bridgeHalfLen,
+    towerX,
+    towerTopY,
+    waterY,
+  } = MAIN_BRIDGE;
+  const deckHalfW = 9.8; // Total deck width 19.6m (2 tram tracks + 2 lanes + trusses!)
+
+  const steelMat = new THREE.MeshStandardMaterial({
+    map: tex.bridgeSteel.map,
+    bumpMap: tex.bridgeSteel.bumpMap,
+    bumpScale: 0.06,
+    color: '#9c958b',
+    roughness: 0.68,
+    metalness: 0.72,
+  });
+  const darkRustMat = new THREE.MeshStandardMaterial({
+    map: tex.rustMetal,
+    color: '#634332',
+    roughness: 0.85,
+    metalness: 0.6,
+  });
+  const masonryMat = new THREE.MeshStandardMaterial({
+    map: tex.masonry,
+    roughness: 0.92,
+  });
+  const deckMat = new THREE.MeshStandardMaterial({
+    map: tex.bridgeDeck.map,
+    bumpMap: tex.bridgeDeck.bumpMap,
+    bumpScale: 0.04,
+    roughness: 0.78,
+    metalness: 0.08,
+  });
+  wetRoadMats.push(deckMat);
+
+  // Curved-crown roadway deck + underside girder slab from x = -134 to +134
+  const segs = 44;
+  const pos: number[] = [];
+  const uvs: number[] = [];
+  const idx: number[] = [];
+  for (let i = 0; i <= segs; i++) {
+    const t = i / segs;
+    const x = THREE.MathUtils.lerp(-bridgeHalfLen - 2, bridgeHalfLen + 2, t);
+    const y = getMainBridgeElevation(Math.max(-bridgeHalfLen, Math.min(bridgeHalfLen, x))) - 0.062;
+    pos.push(x, y, -deckHalfW - 2.1, x, y, deckHalfW + 2.1);
+    const v = t * 28;
+    uvs.push(0, v, 1, v);
+    if (i < segs) {
+      const k = i * 2;
+      idx.push(k, k + 1, k + 2, k + 1, k + 3, k + 2);
+    }
+  }
+  const deckGeo = new THREE.BufferGeometry();
+  deckGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  deckGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  deckGeo.setIndex(idx);
+  deckGeo.computeVertexNormals();
+  const deckMesh = new THREE.Mesh(deckGeo, deckMat);
+  deckMesh.receiveShadow = true;
+  root.add(deckMesh);
+
+  // Raised outer pedestrian walkways & thick steel edge skirt fascia following deck crown
+  for (let i = 0; i < 24; i++) {
+    const x0 = THREE.MathUtils.lerp(-bridgeHalfLen - 2, bridgeHalfLen + 2, i / 24);
+    const x1 = THREE.MathUtils.lerp(-bridgeHalfLen - 2, bridgeHalfLen + 2, (i + 1) / 24);
+    const xm = (x0 + x1) * 0.5;
+    const ym = getMainBridgeElevation(Math.max(-bridgeHalfLen, Math.min(bridgeHalfLen, xm)));
+    for (const sz of [-1, 1] as const) {
+      const walk = new THREE.Mesh(
+        new THREE.BoxGeometry(x1 - x0 + 0.12, 1.45, 2.0),
+        darkRustMat
+      );
+      walk.position.set(xm, ym - 0.58, sz * (deckHalfW + 1.1));
+      root.add(walk);
+    }
+  }
+
+  // Sweeping iconic Karna cantilever upper chord curve
+  const getTopChordY = (x: number): number => {
+    const ax = Math.abs(x);
+    if (ax >= towerX) {
+      // Anchor span sloping gracefully from abutment (y=15.5) up to tower (y=35.5)
+      const t = (bridgeHalfLen - ax) / (bridgeHalfLen - towerX);
+      return 15.2 + (towerTopY - 16.0) * Math.pow(t, 1.32);
+    }
+    if (ax >= 28) {
+      // Cantilever arm sweeping gracefully down from tower (35.5) to hinge (18.8)
+      const t = (ax - 28) / (towerX - 28);
+      return 18.8 + (towerTopY - 19.6) * Math.pow(t, 1.45);
+    }
+    // Central suspended parabolic arch peaking at x = 0 (y = 21.8)
+    const t = ax / 28;
+    return 21.8 - 3.0 * t * t;
+  };
+
+  const struts = new StrutBatch();
+  const bays = 24;
+  const xStep = (bridgeHalfLen * 2) / bays;
+  const nodesBotL: THREE.Vector3[] = [];
+  const nodesBotR: THREE.Vector3[] = [];
+  const nodesTopL: THREE.Vector3[] = [];
+  const nodesTopR: THREE.Vector3[] = [];
+  const nodesMidL: THREE.Vector3[] = [];
+  const nodesMidR: THREE.Vector3[] = [];
+
+  for (let i = 0; i <= bays; i++) {
+    const x = -bridgeHalfLen + i * xStep;
+    const by = getMainBridgeElevation(x) + 0.15;
+    const ty = getTopChordY(x);
+    const my = by + (ty - by) * 0.48;
+    nodesBotL.push(new THREE.Vector3(x, by, -deckHalfW));
+    nodesBotR.push(new THREE.Vector3(x, by, deckHalfW));
+    nodesTopL.push(new THREE.Vector3(x, ty, -deckHalfW));
+    nodesTopR.push(new THREE.Vector3(x, ty, deckHalfW));
+    nodesMidL.push(new THREE.Vector3(x, my, -deckHalfW));
+    nodesMidR.push(new THREE.Vector3(x, my, deckHalfW));
+  }
+
+  for (let i = 0; i <= bays; i++) {
+    const isTower = Math.abs(Math.abs(nodesBotL[i].x) - towerX) < 1.5;
+    const postW = isTower ? 1.55 : 0.62;
+    // Vertical posts on both trusses
+    struts.add(nodesBotL[i], nodesTopL[i], postW, postW);
+    struts.add(nodesBotR[i], nodesTopR[i], postW, postW);
+
+    // Overhead wind-bracing transverse crossbeam & knee braces
+    const clearanceY = Math.max(nodesBotL[i].y + 8.6, nodesTopL[i].y - 1.2);
+    const crossL = new THREE.Vector3(nodesBotL[i].x, clearanceY, -deckHalfW);
+    const crossR = new THREE.Vector3(nodesBotR[i].x, clearanceY, deckHalfW);
+    struts.add(crossL, crossR, isTower ? 1.25 : 0.55, isTower ? 1.1 : 0.55);
+    struts.add(nodesTopL[i], nodesTopR[i], isTower ? 1.15 : 0.48, 0.48);
+
+    // Overhead portal X-bracing between clearance beam and top chord on taller sections
+    if (nodesTopL[i].y - clearanceY > 2.2) {
+      struts.add(crossL, nodesTopR[i], 0.34);
+      struts.add(crossR, nodesTopL[i], 0.34);
+    }
+
+    // Twin overhead contact-wire dropper struts down to tram wire height!
+    const wireY = nodesBotL[i].y + 5.55;
+    struts.add(
+      new THREE.Vector3(nodesBotL[i].x, wireY + 0.12, -deckHalfW + 0.3),
+      new THREE.Vector3(nodesBotR[i].x, wireY + 0.12, deckHalfW - 0.3),
+      0.16,
+      0.16
+    );
+    for (const tz of [-MAIN_BRIDGE.trackHalfSep, MAIN_BRIDGE.trackHalfSep]) {
+      struts.add(
+        new THREE.Vector3(nodesBotL[i].x, wireY + 0.12, tz),
+        new THREE.Vector3(nodesBotL[i].x, nodesBotL[i].y - 0.15 + 5.45, tz),
+        0.09,
+        0.09
+      );
+    }
+
+    // Knee braces for massive industrial cathedral look
+    const kneeL = new THREE.Vector3(nodesBotL[i].x, clearanceY - 2.2, -deckHalfW);
+    const kneeR = new THREE.Vector3(nodesBotR[i].x, clearanceY - 2.2, deckHalfW);
+    const kInL = new THREE.Vector3(nodesBotL[i].x, clearanceY, -deckHalfW + 2.6);
+    const kInR = new THREE.Vector3(nodesBotR[i].x, clearanceY, deckHalfW - 2.6);
+    struts.add(kneeL, kInL, 0.34);
+    struts.add(kneeR, kInR, 0.34);
+
+    if (i < bays) {
+      // Bottom & top chords
+      struts.add(nodesBotL[i], nodesBotL[i + 1], 0.95, 0.95);
+      struts.add(nodesBotR[i], nodesBotR[i + 1], 0.95, 0.95);
+      struts.add(nodesTopL[i], nodesTopL[i + 1], 0.92, 0.92);
+      struts.add(nodesTopR[i], nodesTopR[i + 1], 0.92, 0.92);
+
+      // Middle sub-chord
+      struts.add(nodesMidL[i], nodesMidL[i + 1], 0.36);
+      struts.add(nodesMidR[i], nodesMidR[i + 1], 0.36);
+
+      // Rich K / X diagonal lattice bracing on both truss faces!
+      struts.add(nodesBotL[i], nodesTopL[i + 1], 0.42);
+      struts.add(nodesTopL[i], nodesBotL[i + 1], 0.42);
+      struts.add(nodesBotR[i], nodesTopR[i + 1], 0.42);
+      struts.add(nodesTopR[i], nodesBotR[i + 1], 0.42);
+
+      // Overhead roof lateral X-bracing
+      struts.add(nodesTopL[i], nodesTopR[i + 1], 0.32);
+      struts.add(nodesTopR[i], nodesTopL[i + 1], 0.32);
+
+      // Outer handrail bars
+      const railOffset = deckHalfW + 1.9;
+      for (const sz of [-1, 1] as const) {
+        struts.add(
+          new THREE.Vector3(nodesBotL[i].x, nodesBotL[i].y + 1.25, sz * railOffset),
+          new THREE.Vector3(nodesBotL[i + 1].x, nodesBotL[i + 1].y + 1.25, sz * railOffset),
+          0.14
+        );
+      }
+
+      // Bridge warm sodium lamps every 2 bays
+      if (i % 2 === 1) {
+        for (const sz of [-1, 1] as const) {
+          const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.2, 0.32), lampBulbMat);
+          bulb.position.set(nodesBotL[i].x, nodesBotL[i].y + 6.4, sz * (deckHalfW - 0.8));
+          root.add(bulb);
+        }
+      }
+    }
+  }
+
+  // Twin monumental H-tower caps & twin masonry river piers
+  for (const tx of [-towerX, towerX]) {
+    for (const sz of [-1, 1] as const) {
+      // Decorative riveted tower cap pylon
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(3.2, 3.2, 2.8), steelMat);
+      cap.position.set(tx, towerTopY + 1.2, sz * deckHalfW);
+      root.add(cap);
+
+      // Massive twin-column vertical tower reinforcement
+      const leg = new THREE.Mesh(
+        new THREE.BoxGeometry(2.6, towerTopY - getMainBridgeElevation(tx), 2.1),
+        steelMat
+      );
+      leg.position.set(tx, (towerTopY + getMainBridgeElevation(tx)) * 0.5, sz * deckHalfW);
+      leg.castShadow = true;
+      root.add(leg);
+    }
+    // High horizontal tower portal lintels
+    for (const py of [towerTopY - 0.4, towerTopY - 6.8, towerTopY - 13.5]) {
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(2.1, 1.5, deckHalfW * 2 + 1.2), steelMat);
+      beam.position.set(tx, py, 0);
+      root.add(beam);
+    }
+    // Massive stained concrete masonry river pier with cutwater nose
+    const pierH = getMainBridgeElevation(tx) - waterY + 2.5;
+    const pier = new THREE.Mesh(
+      new THREE.BoxGeometry(9.6, pierH, deckHalfW * 2 + 6.5),
+      masonryMat
+    );
+    pier.position.set(tx, waterY - 2.0 + pierH * 0.5, 0);
+    pier.receiveShadow = true;
+    root.add(pier);
+  }
+
+  // Abutment stone portals & vintage riveted entrance signs at both bridge ends!
+  const plaqueTex = makeSignTexture(
+    'KARNA BRIDGE · МОСТ КАРНА',
+    'KARNAPUR · 1941',
+    '#2a2622',
+    '#ebd8a4',
+    '#9e5b2e',
+    768,
+    128
+  );
+  extraTextures.push(plaqueTex);
+  const plaqueMat = new THREE.MeshStandardMaterial({
+    map: plaqueTex,
+    roughness: 0.72,
+    metalness: 0.25,
+  });
+
+  const jointMat = new THREE.MeshStandardMaterial({
+    color: '#2e2b27',
+    roughness: 0.75,
+    metalness: 0.72,
+  });
+
+  for (const dir of [-1, 1] as const) {
+    const ax = dir * bridgeHalfLen;
+    const ay = MAIN_BRIDGE.abutmentY;
+    // Keep masonry abutment top strictly BELOW the lowest sloping viaduct asphalt at its outer edge!
+    const outerX = bridgeHalfLen + 9.0;
+    const abutTopY = getMainBridgeElevation(outerX) - 0.38;
+    const abutBotY = waterY - 3.0;
+    const abutH = abutTopY - abutBotY;
+    const abut = new THREE.Mesh(
+      new THREE.BoxGeometry(11, abutH, deckHalfW * 2 + 6.4),
+      masonryMat
+    );
+    abut.name = `main_bridge_abutment_${dir > 0 ? 'e' : 'w'}`;
+    abut.position.set(ax + dir * 2.5, abutBotY + abutH * 0.5, 0);
+    root.add(abut);
+
+    // Side parapet masonry wing pillars strictly OUTSIDE the road deck (never inside asphalt!)
+    for (const sz of [-1, 1] as const) {
+      const wing = new THREE.Mesh(new THREE.BoxGeometry(11, 2.2, 2.6), masonryMat);
+      wing.position.set(ax + dir * 2.5, abutTopY + 1.1, sz * (deckHalfW + 1.9));
+      root.add(wing);
+    }
+
+    // Crisp riveted steel expansion joint strip bridging viaduct asphalt & steel deck
+    const joint = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.04, deckHalfW * 2 - 0.4), jointMat);
+    joint.position.set(ax, ay - 0.068, 0);
+    root.add(joint);
+
+    const sign = new THREE.Mesh(new THREE.BoxGeometry(0.35, 1.85, 12.2), plaqueMat);
+    sign.position.set(ax + dir * 0.4, ay + 9.2, 0);
+    root.add(sign);
+  }
+
+  // Build single batched instanced steel truss mesh!
+  root.add(struts.build(steelMat, false));
+
+  // Murky animated Karna River surface
+  const waterMat = new THREE.MeshStandardMaterial({
+    map: tex.water,
+    color: '#5a634b',
+    roughness: 0.22,
+    metalness: 0.35,
+  });
+  const river = new THREE.Mesh(new THREE.PlaneGeometry(256, 5400), waterMat);
+  river.rotation.x = -Math.PI * 0.5;
+  river.position.set(0, waterY, 0);
+  river.receiveShadow = true;
+  root.add(river);
+  waterMeshes.push(river);
+
+  // Sloping muddy riverbanks & stepped stone ghats!
+  const bankMat = new THREE.MeshStandardMaterial({ color: '#4c4637', roughness: 0.96 });
+  for (const side of [-1, 1] as const) {
+    const bank = new THREE.Mesh(new THREE.BoxGeometry(16, 4.8, 5400), bankMat);
+    bank.position.set(side * 130, waterY * 0.5 - 0.1, 0);
+    bank.rotation.z = side * 0.28;
+    root.add(bank);
+
+    // Stepped stone ghats along the riverbank flanking the bridge
+    for (const gz of [-65, 58, 145, -155]) {
+      for (let st = 0; st < 5; st++) {
+        const step = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.75, 28), masonryMat);
+        step.position.set(side * (123 - st * 1.4), -0.4 - st * 0.75, gz);
+        root.add(step);
+      }
+    }
+  }
+}
+
+/** Distinct architectural steel arch (North) or modern cable-stayed (South) river bridge */
+function buildSecondaryBridge(
+  root: THREE.Group,
+  zCenter: number,
+  style: 'arch' | 'cable',
+  tex: TextureLibrary,
+  extraTextures: THREE.Texture[],
+  wetRoadMats: THREE.MeshStandardMaterial[],
+  lampBulbMat: THREE.MeshBasicMaterial
+): void {
+  const { bridgeHalfLen, towerX, waterY } = MAIN_BRIDGE;
+  const deckHalfW = 9.8;
+  const g = new THREE.Group();
+  g.position.set(0, 0, zCenter);
+
+  const deckMat = new THREE.MeshStandardMaterial({
+    map: tex.bridgeDeck.map,
+    bumpMap: tex.bridgeDeck.bumpMap,
+    bumpScale: 0.04,
+    roughness: 0.78,
+    metalness: 0.08,
+  });
+  wetRoadMats.push(deckMat);
+  const steelMat = new THREE.MeshStandardMaterial({
+    map: tex.bridgeSteel.map,
+    color: style === 'arch' ? '#36555c' : '#d6d2c8',
+    roughness: style === 'arch' ? 0.56 : 0.44,
+    metalness: style === 'arch' ? 0.76 : 0.35,
+  });
+  const accentMat = new THREE.MeshStandardMaterial({
+    color: style === 'arch' ? '#243a40' : '#c98836',
+    roughness: 0.5,
+    metalness: 0.65,
+  });
+  const cableMat = new THREE.MeshStandardMaterial({
+    color: '#e5e2da',
+    roughness: 0.35,
+    metalness: 0.75,
+  });
+  const masonryMat = new THREE.MeshStandardMaterial({ map: tex.masonry, roughness: 0.92 });
+  const railMat = new THREE.MeshStandardMaterial({ color: '#2b3136', roughness: 0.65, metalness: 0.72 });
+
+  // Curved-crown deck slab matching getMainBridgeElevation(x)
+  const segs = 36;
+  const pos: number[] = [];
+  const uvs: number[] = [];
+  const idx: number[] = [];
+  for (let i = 0; i <= segs; i++) {
+    const t = i / segs;
+    const x = THREE.MathUtils.lerp(-bridgeHalfLen - 2, bridgeHalfLen + 2, t);
+    const y = getMainBridgeElevation(THREE.MathUtils.clamp(x, -bridgeHalfLen, bridgeHalfLen)) - 0.062;
+    pos.push(x, y, -deckHalfW - 2.0, x, y, deckHalfW + 2.0);
+    uvs.push(0, t * 28, 1, t * 28);
+    if (i < segs) {
+      const a = i * 2;
+      idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+    }
+  }
+  const deckGeo = new THREE.BufferGeometry();
+  deckGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  deckGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  deckGeo.setIndex(idx);
+  deckGeo.computeVertexNormals();
+  const deck = new THREE.Mesh(deckGeo, deckMat);
+  deck.receiveShadow = true;
+  g.add(deck);
+
+  // Curve-following under-deck box girder & side parapets (strictly flush with getMainBridgeElevation!)
+  const ribSegs = 20;
+  for (let i = 0; i < ribSegs; i++) {
+    const x0 = THREE.MathUtils.lerp(-bridgeHalfLen - 2, bridgeHalfLen + 2, i / ribSegs);
+    const x1 = THREE.MathUtils.lerp(-bridgeHalfLen - 2, bridgeHalfLen + 2, (i + 1) / ribSegs);
+    const xm = (x0 + x1) * 0.5;
+    const ym = getMainBridgeElevation(THREE.MathUtils.clamp(xm, -bridgeHalfLen, bridgeHalfLen));
+    const slope = Math.atan2(
+      getMainBridgeElevation(THREE.MathUtils.clamp(x1, -bridgeHalfLen, bridgeHalfLen)) -
+        getMainBridgeElevation(THREE.MathUtils.clamp(x0, -bridgeHalfLen, bridgeHalfLen)),
+      x1 - x0
+    );
+    const segL = Math.hypot(x1 - x0, 0) + 0.25;
+    const under = new THREE.Mesh(new THREE.BoxGeometry(segL, 1.15, deckHalfW * 2 + 2.2), accentMat);
+    under.position.set(xm, ym - 0.72, 0);
+    under.rotation.z = slope;
+    g.add(under);
+    for (const sz of [-1, 1] as const) {
+      const curb = new THREE.Mesh(new THREE.BoxGeometry(segL, 0.95, 0.45), railMat);
+      curb.position.set(xm, ym + 0.42, sz * (deckHalfW + 0.6));
+      curb.rotation.z = slope;
+      g.add(curb);
+    }
+  }
+
+  // Masonry abutments & expansion joint plaques
+  const title = style === 'arch' ? 'СЕВЕРНЫЙ МОСТ' : 'ЮЖНЫЙ ВАНТОВЫЙ МОСТ';
+  const plaqueTex = makeSignTexture(title, 'KTC · р. КАРНА', style === 'arch' ? '#1c3a40' : '#2d261e', '#f2e6c9', '#c98836', 512, 84);
+  extraTextures.push(plaqueTex);
+  const plaqueMat = new THREE.MeshStandardMaterial({ map: plaqueTex, roughness: 0.65 });
+  for (const dir of [-1, 1] as const) {
+    const ax = dir * bridgeHalfLen;
+    const ay = getMainBridgeElevation(ax);
+    const pier = new THREE.Mesh(new THREE.BoxGeometry(10, ay - waterY + 2, deckHalfW * 2 + 5), masonryMat);
+    pier.position.set(ax + dir * 4.5, (ay + waterY) * 0.5 - 1.1, 0);
+    g.add(pier);
+    const portalBar = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.2, deckHalfW * 2 + 2.2), steelMat);
+    portalBar.position.set(ax, ay + 8.9, 0);
+    g.add(portalBar);
+    for (const sz of [-1, 1] as const) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(1.3, 9.6, 1.3), steelMat);
+      post.position.set(ax, ay + 4.4, sz * (deckHalfW + 0.8));
+      g.add(post);
+    }
+    const sign = new THREE.Mesh(new THREE.BoxGeometry(0.32, 1.65, 11.8), plaqueMat);
+    sign.position.set(ax + dir * 0.62, ay + 9.0, 0);
+    g.add(sign);
+  }
+
+  const struts = new StrutBatch();
+  if (style === 'arch') {
+    // Soaring twin steel-teal parabolic through-arches + vertical tension hangers + overhead wind bracing!
+    const archSteps = 22;
+    const archSpan = bridgeHalfLen - 2;
+    const archRise = 27.5;
+    const archY = (x: number) => {
+      const u = x / archSpan;
+      return getMainBridgeElevation(archSpan) + archRise * (1 - u * u);
+    };
+    for (const sz of [-1, 1] as const) {
+      const z = sz * (deckHalfW + 0.9);
+      for (let i = 0; i < archSteps; i++) {
+        const x0 = THREE.MathUtils.lerp(-archSpan, archSpan, i / archSteps);
+        const x1 = THREE.MathUtils.lerp(-archSpan, archSpan, (i + 1) / archSteps);
+        const y0 = archY(x0);
+        const y1 = archY(x1);
+        struts.add(new THREE.Vector3(x0, y0, z), new THREE.Vector3(x1, y1, z), 0.78);
+        struts.add(new THREE.Vector3(x0, y0 + 1.85, z), new THREE.Vector3(x1, y1 + 1.85, z), 0.42);
+        if (i > 0) {
+          const dy = getMainBridgeElevation(x0);
+          struts.add(new THREE.Vector3(x0, dy - 0.1, z), new THREE.Vector3(x0, y0, z), 0.11);
+        }
+      }
+    }
+    // Overhead K-bracing connecting both parabolic ribs
+    for (let i = 4; i <= archSteps - 4; i += 2) {
+      const x = THREE.MathUtils.lerp(-archSpan, archSpan, i / archSteps);
+      const y = archY(x);
+      if (y > getMainBridgeElevation(x) + 8.5) {
+        struts.add(new THREE.Vector3(x, y, -deckHalfW - 0.9), new THREE.Vector3(x, y, deckHalfW + 0.9), 0.46);
+      }
+    }
+    g.add(struts.build(steelMat, false));
+  } else {
+    // Modern twin A-frame cable-stayed pylons at x = ±towerX with fanned diagonal stay cables!
+    const pylonH = 44;
+    const cableCollector = new StrutBatch();
+    for (const side of [-1, 1] as const) {
+      const px = side * towerX;
+      const py = getMainBridgeElevation(px);
+      const caisson = new THREE.Mesh(new THREE.BoxGeometry(8.5, py - waterY + 2, deckHalfW * 2 + 6), masonryMat);
+      caisson.position.set(px, (py + waterY) * 0.5 - 1.2, 0);
+      g.add(caisson);
+      const apex = new THREE.Vector3(px, py + pylonH, 0);
+      for (const sz of [-1, 1] as const) {
+        const zLeg = sz * (deckHalfW + 1.3);
+        struts.add(new THREE.Vector3(px, py - 1.0, zLeg), new THREE.Vector3(px, py + pylonH - 2, sz * 1.4), 1.35);
+      }
+      // Cross-beams & glowing amber architectural crown cap
+      const cross = new THREE.Mesh(new THREE.BoxGeometry(2.1, 1.8, deckHalfW * 1.45), accentMat);
+      cross.position.set(px, py + 11.2, 0);
+      const crown = new THREE.Mesh(new THREE.BoxGeometry(2.8, 3.2, 3.6), accentMat);
+      crown.position.copy(apex);
+      const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.65, 8, 8), lampBulbMat);
+      beacon.position.set(px, py + pylonH + 2.4, 0);
+      g.add(cross, crown, beacon);
+
+      // Fanning stay cables to both sides of each pylon (10 pairs per pylon!)
+      for (const anchorDir of [-1, 1] as const) {
+        for (let k = 1; k <= 5; k++) {
+          const ax = px + anchorDir * (k * 11.2);
+          if (Math.abs(ax) > bridgeHalfLen - 1.5) continue;
+          const ay = getMainBridgeElevation(ax) + 0.3;
+          const ty = py + pylonH - 2.5 - (5 - k) * 3.1;
+          for (const sz of [-1, 1] as const) {
+            cableCollector.add(
+              new THREE.Vector3(px, ty, sz * (1.2 + (5 - k) * 0.18)),
+              new THREE.Vector3(ax, ay, sz * (deckHalfW + 0.7)),
+              0.085
+            );
+          }
+        }
+      }
+    }
+    g.add(struts.build(steelMat, false));
+    g.add(cableCollector.build(cableMat, false));
+  }
+
+  // Warm deck lamps along both sides
+  for (let x = -bridgeHalfLen + 14; x <= bridgeHalfLen - 14; x += 28) {
+    const y = getMainBridgeElevation(x);
+    for (const sz of [-1, 1] as const) {
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.26, 6, 6), lampBulbMat);
+      bulb.position.set(x, y + 6.4, sz * (deckHalfW + 0.4));
+      g.add(bulb);
+    }
+  }
+  root.add(g);
+}
+
+/** Signature landmarks for the expanded Grand Karnapur outer districts (Observatory, Lighthouse, Techpark) */
+function buildOuterLandmarks(
+  root: THREE.Group,
+  chunks: ChunkGrid,
+  tex: TextureLibrary,
+  lampBulbMat: THREE.MeshBasicMaterial,
+  obstacles: WorldObstacle[]
+): void {
+  const stoneMat = new THREE.MeshStandardMaterial({ color: '#d8cfb8', roughness: 0.82 });
+  const domeMat = new THREE.MeshStandardMaterial({ color: '#5c7c76', roughness: 0.38, metalness: 0.68 });
+  const darkMat = new THREE.MeshStandardMaterial({ color: '#262d33', roughness: 0.5, metalness: 0.6 });
+  const glassMat = new THREE.MeshStandardMaterial({ color: '#395a6e', roughness: 0.16, metalness: 0.82 });
+  const stripeMat = new THREE.MeshStandardMaterial({ color: '#b53b2a', roughness: 0.65 });
+
+  // 1) Old Observatory Dome on the NW ridge (-780, -920)
+  {
+    const g = new THREE.Group();
+    g.position.set(-780, 0, -920);
+    const drum = new THREE.Mesh(new THREE.CylinderGeometry(16, 17.5, 13, 20), stoneMat);
+    drum.position.y = 6.5;
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(15.6, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.5), domeMat);
+    dome.position.y = 13;
+    const slit = new THREE.Mesh(new THREE.BoxGeometry(3.2, 16, 16.5), darkMat);
+    slit.position.set(0, 20.5, 4);
+    const terrace = new THREE.Mesh(new THREE.CylinderGeometry(23, 24, 1.4, 24), stoneMat);
+    terrace.position.y = 0.7;
+    g.add(terrace, drum, dome, slit);
+    chunks.addAt(-780, -920, g);
+    obstacles.push({ x: -780, z: -920, r: 22 });
+  }
+
+  // 2) Northern Cape Lighthouse near NE outer bend (1180, -940)
+  {
+    const g = new THREE.Group();
+    g.position.set(1180, 0, -940);
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(6.8, 8.2, 10, 14), stoneMat);
+    base.position.y = 5;
+    const mid = new THREE.Mesh(new THREE.CylinderGeometry(5.2, 6.8, 12, 14), stripeMat);
+    mid.position.y = 16;
+    const top = new THREE.Mesh(new THREE.CylinderGeometry(4.0, 5.2, 11, 14), stoneMat);
+    top.position.y = 27.5;
+    const gallery = new THREE.Mesh(new THREE.CylinderGeometry(5.8, 4.6, 1.2, 14), darkMat);
+    gallery.position.y = 33.4;
+    const lantern = new THREE.Mesh(new THREE.CylinderGeometry(3.0, 3.0, 4.4, 12), lampBulbMat);
+    lantern.position.y = 36.2;
+    const cap = new THREE.Mesh(new THREE.ConeGeometry(3.8, 3.6, 12), stripeMat);
+    cap.position.y = 40.2;
+    g.add(base, mid, top, gallery, lantern, cap);
+    chunks.addAt(1180, -940, g);
+    obstacles.push({ x: 1180, z: -940, r: 9 });
+  }
+
+  // 3) Modern Glass Techpark "Восток" tower cluster in the SE corner (1120, 880)
+  const towers: [number, number, number, number, number][] = [
+    [1120, 880, 22, 54, 20],
+    [1162, 895, 18, 40, 18],
+    [1084, 912, 16, 32, 16],
+  ];
+  for (const [tx, tz, tw, th, td] of towers) {
+    const g = new THREE.Group();
+    g.position.set(tx, 0, tz);
+    const body = new THREE.Mesh(new THREE.BoxGeometry(tw, th, td), glassMat);
+    body.position.y = th * 0.5;
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(tw + 0.8, 1.8, td + 0.8), darkMat);
+    trim.position.y = th - 0.8;
+    const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.4, 10, 6), darkMat);
+    spire.position.y = th + 5;
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.55, 6, 6), lampBulbMat);
+    bulb.position.y = th + 10.2;
+    g.add(body, trim, spire, bulb);
+    chunks.addAt(tx, tz, g);
+    obstacles.push({ x: tx, z: tz, r: Math.max(tw, td) * 0.58 });
+  }
+  void root;
+  void tex;
+}
+
+/** Low rusted iron plate-girder canal bridge for Route 36 */
+function buildCanalBridge(
+  root: THREE.Group,
+  tex: TextureLibrary,
+  waterMeshes: THREE.Mesh[]
+): void {
+  const { centerX, centerZ, canalStartX, bridgeHalfLen, canalHalfWidth, waterY } = CANAL_BRIDGE;
+  const cx = centerX - 2.15; // centered between outer and inner tracks
+  const deckW = 20.5;
+
+  const rustMat = new THREE.MeshStandardMaterial({
+    map: tex.bridgeSteel.map,
+    color: '#7a452d',
+    roughness: 0.86,
+    metalness: 0.62,
+  });
+  const deckMat = new THREE.MeshStandardMaterial({
+    map: tex.bridgeDeck.map,
+    roughness: 0.84,
+  });
+
+  const segs = 12;
+  for (let i = 0; i < segs; i++) {
+    const z0 = THREE.MathUtils.lerp(centerZ - bridgeHalfLen, centerZ + bridgeHalfLen, i / segs);
+    const z1 = THREE.MathUtils.lerp(centerZ - bridgeHalfLen, centerZ + bridgeHalfLen, (i + 1) / segs);
+    const zm = (z0 + z1) * 0.5;
+    const ym = getCanalElevation(zm);
+    const slab = new THREE.Mesh(new THREE.BoxGeometry(deckW, 0.6, z1 - z0 + 0.15), deckMat);
+    slab.position.set(cx, ym - 0.365, zm);
+    slab.receiveShadow = true;
+    root.add(slab);
+
+    // Heavy riveted side plate girders
+    for (const sx of [-1, 1] as const) {
+      const girder = new THREE.Mesh(new THREE.BoxGeometry(0.65, 2.2, z1 - z0 + 0.1), rustMat);
+      girder.position.set(cx + sx * (deckW * 0.5), ym + 0.65, zm);
+      girder.castShadow = true;
+      root.add(girder);
+    }
+  }
+
+  // Masonry abutments — top strictly BELOW sloping ramp asphalt at its outer edge!
+  const masMat = new THREE.MeshStandardMaterial({ map: tex.masonry, roughness: 0.92 });
+  const abutTopY = getCanalElevation(centerZ + canalHalfWidth + 4.8) - 0.38;
+  const abutBotY = waterY - 1.2;
+  const abutH = abutTopY - abutBotY;
+  for (const sz of [-1, 1] as const) {
+    const ab = new THREE.Mesh(new THREE.BoxGeometry(deckW + 2, abutH, 4.5), masMat);
+    ab.name = `canal_bridge_abutment_${sz > 0 ? 's' : 'n'}`;
+    ab.position.set(cx, abutBotY + abutH * 0.5, centerZ + sz * (canalHalfWidth + 2.2));
+    root.add(ab);
+  }
+
+  // Murky greenish canal water (extends from canalStartX eastward to x = 3400)
+  const canalLen = WORLD_LANDMARKS.worldHalfW - canalStartX;
+  const canalMidX = canalStartX + canalLen * 0.5;
+  const cWaterMat = new THREE.MeshStandardMaterial({
+    map: tex.water,
+    color: '#344732',
+    roughness: 0.25,
+    metalness: 0.3,
+  });
+  const water = new THREE.Mesh(new THREE.PlaneGeometry(canalLen, canalHalfWidth * 2 + 2), cWaterMat);
+  water.rotation.x = -Math.PI * 0.5;
+  water.position.set(canalMidX, waterY, centerZ);
+  root.add(water);
+  waterMeshes.push(water);
+
+  // Canal retaining walls along both banks (kept flush beneath ground level so they never poke up)
+  for (const sz of [-1, 1] as const) {
+    const wall = new THREE.Mesh(new THREE.BoxGeometry(canalLen, 3.0, 2.2), masMat);
+    wall.position.set(canalMidX, -1.72, centerZ + sz * (canalHalfWidth + 1.0));
+    root.add(wall);
+  }
+  // Stone headwall closing west end of canal cleanly at canalStartX
+  const headwall = new THREE.Mesh(new THREE.BoxGeometry(3.2, 3.2, canalHalfWidth * 2 + 4), masMat);
+  headwall.position.set(canalStartX, -1.8, centerZ);
+  root.add(headwall);
+}
+
+/** Grand weathered terracotta Karnapur Station facade at Route 25 east apex */
+function buildMainStation(
+  root: THREE.Group,
+  tex: TextureLibrary,
+  extraTextures: THREE.Texture[],
+  facadeMats: THREE.MeshStandardMaterial[]
+): void {
+  tex.stationFacade.map.repeat.set(4, 1);
+  if (tex.stationFacade.emissiveMap) tex.stationFacade.emissiveMap.repeat.set(4, 1);
+  if (tex.stationFacade.bumpMap) tex.stationFacade.bumpMap.repeat.set(4, 1);
+  const mat = new THREE.MeshStandardMaterial({
+    map: tex.stationFacade.map,
+    emissiveMap: tex.stationFacade.emissiveMap,
+    emissive: new THREE.Color('#ffbd6b'),
+    emissiveIntensity: 0.08,
+    bumpMap: tex.stationFacade.bumpMap,
+    bumpScale: 0.06,
+    roughness: 0.85,
+  });
+  facadeMats.push(mat);
+
+  const trimMat = new THREE.MeshStandardMaterial({ color: '#c8b691', roughness: 0.86 });
+  const g = new THREE.Group();
+  // Set slightly east of the East Bank loop_east apex (x ≈ 892) facing west down the bridge
+  g.position.set(WORLD_LANDMARKS.stationX, 0, 0);
+
+  const main = new THREE.Mesh(new THREE.BoxGeometry(24, 17, 78), mat);
+  main.position.y = 8.5;
+  main.castShadow = true;
+  main.receiveShadow = true;
+  g.add(main);
+
+  // 4 domed Mughal-colonial clock towers
+  for (const tz of [-34, -14, 14, 34]) {
+    const isOuter = Math.abs(tz) > 20;
+    const th = isOuter ? 25 : 29;
+    const tw = isOuter ? 7.5 : 8.5;
+    const tower = new THREE.Mesh(new THREE.BoxGeometry(tw, th, tw), mat);
+    tower.position.set(-10.5, th * 0.5, tz);
+    g.add(tower);
+    const dome = new THREE.Mesh(
+      new THREE.SphereGeometry(tw * 0.42, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.55),
+      trimMat
+    );
+    dome.position.set(-10.5, th, tz);
+    g.add(dome);
+  }
+
+  const signTex = makeSignTexture(
+    'KARNAPUR STATION · ВОКЗАЛ КАРНАПУР',
+    'KARNAPUR JUNCTION · RAILWAYS',
+    '#6e2219',
+    '#f4e6c4',
+    '#d2ae66',
+    768,
+    144
+  );
+  extraTextures.push(signTex);
+  const sign = new THREE.Mesh(
+    new THREE.PlaneGeometry(24, 4.2),
+    new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.7 })
+  );
+  sign.rotation.y = -Math.PI * 0.5;
+  sign.position.set(-12.3, 18.2, 0);
+  g.add(sign);
+
+  root.add(g);
+}
+
+/** Compact static parked spare tram model for adjacent depot stalls */
+function buildParkedDepotTram(
+  lowerColor: string,
+  upperColor: string,
+  stripeColor: string,
+  length: number,
+  tex: TextureLibrary
+): THREE.Group {
+  const tg = new THREE.Group();
+  const lowMat = new THREE.MeshStandardMaterial({ color: lowerColor, map: tex.tramGrime, roughness: 0.72, metalness: 0.14 });
+  const upMat = new THREE.MeshStandardMaterial({ color: upperColor, map: tex.tramGrime, roughness: 0.76, metalness: 0.08 });
+  const stMat = new THREE.MeshStandardMaterial({ color: stripeColor, roughness: 0.68 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: '#564e44', map: tex.rustMetal, roughness: 0.9, metalness: 0.25 });
+  const ironMat = new THREE.MeshStandardMaterial({ color: '#201d1a', roughness: 0.85, metalness: 0.6 });
+  const winMat = new THREE.MeshStandardMaterial({ color: '#1b2e35', roughness: 0.15, metalness: 0.35 });
+
+  const W = 2.34;
+  const under = new THREE.Mesh(new THREE.BoxGeometry(W - 0.16, 0.32, length - 0.4), ironMat);
+  under.position.y = 0.56;
+  const lower = new THREE.Mesh(new THREE.BoxGeometry(W, 0.88, length), lowMat);
+  lower.position.y = 1.16;
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(W + 0.04, 0.11, length + 0.02), stMat);
+  stripe.position.y = 1.48;
+  const upper = new THREE.Mesh(new THREE.BoxGeometry(W - 0.02, 1.38, length - 0.1), upMat);
+  upper.position.y = 2.29;
+  const sideWin = new THREE.Mesh(new THREE.BoxGeometry(W + 0.015, 0.88, length - 0.7), winMat);
+  sideWin.position.y = 2.16;
+  const endWin = new THREE.Mesh(new THREE.BoxGeometry(W - 0.44, 0.88, length + 0.01), winMat);
+  endWin.position.y = 2.16;
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(W + 0.02, 0.24, length - 0.16), roofMat);
+  roof.position.y = 3.08;
+  const mon = new THREE.Mesh(new THREE.BoxGeometry(1.16, 0.22, length - 2.4), roofMat);
+  mon.position.y = 3.28;
+  tg.add(under, lower, stripe, upper, sideWin, endWin, roof, mon);
+
+  // Side window mullions
+  const bays = Math.max(4, Math.round(length / 1.55));
+  for (let i = 0; i <= bays; i++) {
+    const mz = -length * 0.5 + 0.35 + (i / bays) * (length - 0.7);
+    const pil = new THREE.Mesh(new THREE.BoxGeometry(W + 0.04, 0.92, 0.12), upMat);
+    pil.position.set(0, 2.16, mz);
+    tg.add(pil);
+  }
+  // Twin bogie silhouettes & bumpers
+  for (const bz of [-length * 0.3, length * 0.3]) {
+    const bog = new THREE.Mesh(new THREE.BoxGeometry(1.82, 0.42, 2.1), ironMat);
+    bog.position.set(0, 0.28, bz);
+    tg.add(bog);
+  }
+  for (const sz of [-1, 1]) {
+    const bmp = new THREE.Mesh(new THREE.BoxGeometry(W - 0.06, 0.18, 0.22), ironMat);
+    bmp.position.set(0, 0.72, sz * (length * 0.5 + 0.1));
+    tg.add(bmp);
+  }
+  return tg;
+}
+
+/**
+ * Truly hollow, drivable 3-stall Karnapur brick tram depot hall (42 m long — fits 23.6 m СМЕ!)
+ * with animated double-leaf steel exit gates, sunken inspection pits with warm work-lights,
+ * red-white buffer stops, parked spare trams, roof trusses, skylights, paved fan apron,
+ * dispatcher booth, exit rails, Y-turnout & merge frog plates.
+ * Local origin is at the rear wall (s = 0); local -Z points straight out of the exit portal!
+ */
+function buildDrivableDepot(
+  root: THREE.Group,
+  depot: DepotDef,
+  tex: TextureLibrary,
+  rng: () => number,
+  extraTextures: THREE.Texture[],
+  lampBulbMat: THREE.MeshBasicMaterial,
+  dynRoots: THREE.Object3D[],
+  depotObstacles: WorldObstacle[]
+): DepotGateVisual {
+  const g = new THREE.Group();
+  g.position.set(depot.originX, 0, depot.originZ);
+  g.rotation.y = depot.rotY;
+
+  const L = depot.hallLength; // 42 m (z: -42..0)
+  const W = depot.hallWidth; // 28 m (x: -14..+14)
+  const H = depot.hallHeight; // 8.4 m
+  const hW = W * 0.5;
+  const portalW = 6.0;
+  const portalH = 6.2;
+  const wallT = 0.65;
+  const stallXs = [-7.6, 0, 7.6];
+
+  const brickMat = new THREE.MeshStandardMaterial({
+    map: tex.facades[4].map,
+    color: '#b89680',
+    roughness: 0.9,
+  });
+  const brickInnerMat = new THREE.MeshStandardMaterial({
+    color: '#6b5548',
+    roughness: 0.94,
+  });
+  const concreteMat = new THREE.MeshStandardMaterial({
+    map: tex.asphalt.map,
+    color: '#7a756c',
+    roughness: 0.92,
+  });
+  const yardCobbleMat = new THREE.MeshStandardMaterial({
+    map: tex.cobble.map,
+    color: '#887f72',
+    roughness: 0.94,
+  });
+  const pitMat = new THREE.MeshStandardMaterial({ color: '#1b1917', roughness: 0.98 });
+  const pitLightMat = new THREE.MeshBasicMaterial({ color: '#ffe0a3' });
+  const steelMat = new THREE.MeshStandardMaterial({
+    color: '#2c3032',
+    map: tex.rustMetal,
+    roughness: 0.78,
+    metalness: 0.58,
+  });
+  const tinMat = new THREE.MeshStandardMaterial({
+    map: tex.corrugatedTin,
+    color: '#7b6c5e',
+    roughness: 0.86,
+    metalness: 0.42,
+    side: THREE.DoubleSide,
+  });
+  const gateMat = new THREE.MeshStandardMaterial({
+    color: '#274d54',
+    map: tex.corrugatedTin,
+    roughness: 0.72,
+    metalness: 0.38,
+  });
+  const hazardMat = new THREE.MeshStandardMaterial({ color: '#c94324', roughness: 0.6 });
+  const whiteMat = new THREE.MeshStandardMaterial({ color: '#e6dec8', roughness: 0.7 });
+  const yellowMat = new THREE.MeshStandardMaterial({ color: '#d4a02c', roughness: 0.78 });
+  const glassWinMat = new THREE.MeshStandardMaterial({
+    color: '#9db8be',
+    emissive: '#f5d9a6',
+    emissiveIntensity: 0.18,
+    roughness: 0.25,
+    transparent: true,
+    opacity: 0.32,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const railSteelMat = new THREE.MeshStandardMaterial({
+    color: '#6b7073',
+    roughness: 0.42,
+    metalness: 0.78,
+  });
+
+  // 1. Concrete hall floor + paved courtyard apron reaching out to the main road fan
+  const floor = new THREE.Mesh(new THREE.BoxGeometry(W + 0.6, 0.12, L + 0.6), concreteMat);
+  floor.position.set(0, -0.075, -L * 0.5);
+  floor.receiveShadow = true;
+  g.add(floor);
+
+  const yardLen = 64;
+  const yard = new THREE.Mesh(new THREE.PlaneGeometry(W + 18, yardLen), yardCobbleMat);
+  yard.rotation.x = -Math.PI * 0.5;
+  yard.position.set(0, -0.088, -L - yardLen * 0.5);
+  yard.receiveShadow = true;
+  g.add(yard);
+
+  // Subtle flat paved crossing triangle linking yard fan to main avenue smoothly
+  const apronW = depot.exits.length > 1 ? 66 : 44;
+  const apron = new THREE.Mesh(new THREE.PlaneGeometry(apronW, 24), yardCobbleMat);
+  apron.rotation.x = -Math.PI * 0.5;
+  apron.position.set(depot.exits.length > 1 ? 0 : 12, -0.082, -L - 48);
+  apron.receiveShadow = true;
+  g.add(apron);
+
+  // 2. Three stalls: inspection pits, yellow safety walkway lines, buffer stops, & stub rails on stalls 1 & 3
+  const hg = TRACK_GAUGE * 0.5;
+  for (let si = 0; si < stallXs.length; si++) {
+    const sx = stallXs[si];
+    // Dark recessed concrete inspection pit illusion + glowing warm pit strips
+    const pit = new THREE.Mesh(new THREE.BoxGeometry(TRACK_GAUGE - 0.14, 0.02, 26), pitMat);
+    pit.position.set(sx, -0.012, -21);
+    g.add(pit);
+    for (const px of [-0.52, 0.52]) {
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.025, 22), pitLightMat);
+      strip.position.set(sx + px, -0.008, -21);
+      g.add(strip);
+      // Yellow painted safety edge line outside the rails
+      const safe = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.012, L - 3), yellowMat);
+      safe.position.set(sx + Math.sign(px) * 1.95, -0.01, -L * 0.5);
+      g.add(safe);
+    }
+
+    // Heavy red-white striped A-frame buffer stop (тупиковый упор) at rear of each stall
+    const bz = -1.6;
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.34, 0.24), hazardMat);
+    beam.position.set(sx, 0.92, bz);
+    const midStripe = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.35, 0.26), whiteMat);
+    midStripe.position.set(sx, 0.92, bz);
+    const redLamp = new THREE.Mesh(
+      new THREE.BoxGeometry(0.22, 0.22, 0.12),
+      new THREE.MeshBasicMaterial({ color: '#ff3b24' })
+    );
+    redLamp.position.set(sx, 1.24, bz - 0.06);
+    g.add(beam, midStripe, redLamp);
+    for (const lx of [-0.72, 0.72]) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.98, 0.14), steelMat);
+      post.position.set(sx + lx, 0.49, bz + 0.08);
+      const brace = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.35, 0.12), steelMat);
+      brace.position.set(sx + lx, 0.48, bz + 0.56);
+      brace.rotation.x = 0.68;
+      const pad = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.18, 10), steelMat);
+      pad.rotation.x = Math.PI * 0.5;
+      pad.position.set(sx + lx, 0.92, bz - 0.18);
+      g.add(post, brace, pad);
+    }
+
+    // Stub tracks on the two outer neighbor bays (center bay rails come from the real drivable TrackSpline!)
+    if (si !== 1) {
+      const stubLen = 58;
+      for (const rx of [-hg, hg]) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.05, stubLen), railSteelMat);
+        rail.position.set(sx + rx, 0.012, -1.6 - stubLen * 0.5);
+        g.add(rail);
+      }
+    }
+  }
+
+  // Parked spare trams inside stalls 1 (left) and 3 (right)
+  const spareLeft = buildParkedDepotTram('#3f6e86', '#ddd1b4', '#9b4428', 11.2, tex);
+  spareLeft.position.set(-7.6, 0, -15.5);
+  g.add(spareLeft);
+  const spareRight = buildParkedDepotTram('#a8502c', '#d8ceb6', '#4a2a19', 12.6, tex);
+  spareRight.position.set(7.6, 0, -25.0);
+  g.add(spareRight);
+
+  // 3. Exterior brick side walls (with 5 tall glazed industrial windows & pilasters each)
+  for (const sx of [-1, 1]) {
+    const wx = sx * (hW - wallT * 0.5);
+    const lowWall = new THREE.Mesh(new THREE.BoxGeometry(wallT, 2.2, L), brickMat);
+    lowWall.position.set(wx, 1.1, -L * 0.5);
+    lowWall.castShadow = true;
+    const highWall = new THREE.Mesh(new THREE.BoxGeometry(wallT, H - 6.6, L), brickMat);
+    highWall.position.set(wx, 6.6 + (H - 6.6) * 0.5, -L * 0.5);
+    g.add(lowWall, highWall);
+
+    const winCount = 5;
+    const bayL = L / winCount;
+    for (let i = 0; i <= winCount; i++) {
+      const pz = -i * bayL;
+      const pil = new THREE.Mesh(new THREE.BoxGeometry(wallT + 0.35, H, i === 0 || i === winCount ? 1.4 : 1.15), brickMat);
+      pil.position.set(wx, H * 0.5, pz);
+      g.add(pil);
+      if (i < winCount) {
+        const wz = pz - bayL * 0.5;
+        const gl = new THREE.Mesh(new THREE.PlaneGeometry(bayL - 1.15, 4.4), glassWinMat);
+        gl.rotation.y = sx > 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+        gl.position.set(wx, 4.4, wz);
+        g.add(gl);
+        for (const mz of [-bayL * 0.18, bayL * 0.18]) {
+          const mul = new THREE.Mesh(new THREE.BoxGeometry(0.12, 4.4, 0.08), steelMat);
+          mul.position.set(wx, 4.4, wz + mz);
+          g.add(mul);
+        }
+      }
+    }
+  }
+
+  // 4. Rear wall (z = 0): lower brick wainscoting + huge tall translucent factory window wall (bright daylight!)
+  const rearLow = new THREE.Mesh(new THREE.BoxGeometry(W, 2.6, wallT), brickInnerMat);
+  rearLow.position.set(0, 1.3, 0);
+  const rearTop = new THREE.Mesh(new THREE.BoxGeometry(W, 1.1, wallT), brickMat);
+  rearTop.position.set(0, H - 0.55, 0);
+  const rearGlass = new THREE.Mesh(new THREE.PlaneGeometry(W - 1.6, H - 3.7), glassWinMat);
+  rearGlass.position.set(0, 2.6 + (H - 3.7) * 0.5, -0.05);
+  g.add(rearLow, rearTop, rearGlass);
+  for (let rx = -10.5; rx <= 10.5; rx += 3.5) {
+    const rMul = new THREE.Mesh(new THREE.BoxGeometry(0.24, H - 3.7, 0.24), steelMat);
+    rMul.position.set(rx, 2.6 + (H - 3.7) * 0.5, 0);
+    g.add(rMul);
+  }
+
+  // 5. Front facade (z = -L) with 3 TRUE HOLLOW OPEN PORTALS (6.0 m × 6.2 m)
+  const piers: [number, number][] = [
+    [-hW, -10.6],
+    [-4.6, -3.0],
+    [3.0, 4.6],
+    [10.6, hW],
+  ];
+  for (const [xa, xb] of piers) {
+    const pw = xb - xa;
+    const pier = new THREE.Mesh(new THREE.BoxGeometry(pw, portalH, wallT + 0.12), brickMat);
+    pier.position.set((xa + xb) * 0.5, portalH * 0.5, -L);
+    pier.castShadow = true;
+    g.add(pier);
+    // Yellow/red corner bumper bollards guarding the center portal
+    if (Math.abs(xa) === 3.0 || Math.abs(xb) === 3.0) {
+      const bx = Math.abs(xa) === 3.0 ? xa - Math.sign(xa) * 0.18 : xb - Math.sign(xb) * 0.18;
+      const guard = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 1.15, 8), yellowMat);
+      guard.position.set(bx, 0.575, -L - 0.58);
+      g.add(guard);
+    }
+  }
+  const lintel = new THREE.Mesh(new THREE.BoxGeometry(W + 0.2, H - portalH + 0.4, wallT + 0.18), brickMat);
+  lintel.position.set(0, portalH + (H - portalH + 0.4) * 0.5, -L);
+  g.add(lintel);
+
+  // Iconic facade enamel signboard + bay number plaques (1, 2, 3)
+  const sTex = makeSignTexture(depot.name, 'KTC · ТРАМВАЙНОЕ ДЕПО · 1889', '#1c373d', '#f0e2be', '#b5773c', 512, 96);
+  extraTextures.push(sTex);
+  const sign = new THREE.Mesh(
+    new THREE.PlaneGeometry(15.5, 2.05),
+    new THREE.MeshStandardMaterial({ map: sTex, roughness: 0.72 })
+  );
+  sign.rotation.y = Math.PI;
+  sign.position.set(0, 7.62, -L - wallT * 0.5 - 0.14);
+  g.add(sign);
+
+  // 2-aspect depot exit semaphore lamp right above the center portal (visible from both inside & outside!)
+  const semLampMat = new THREE.MeshBasicMaterial({ color: '#ffaa22' });
+  semLampMat.userData.noMerge = true;
+  for (const sz of [-L - 0.48, -L + 0.48]) {
+    const semBox = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.36, 0.18), steelMat);
+    semBox.position.set(0, portalH + 0.26, sz);
+    const semLens = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.18, 0.08), semLampMat);
+    semLens.position.set(0, portalH + 0.26, sz + (sz < -L ? -0.1 : 0.1));
+    semLens.userData.noMerge = true;
+    g.add(semBox, semLens);
+  }
+  for (let bi = 0; bi < 3; bi++) {
+    const bTex = makeSignTexture(String(bi + 1), 'КАНАВА', '#231f1b', '#f2e1b6', '#c98836', 96, 64);
+    extraTextures.push(bTex);
+    const plaque = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.1, 0.65),
+      new THREE.MeshStandardMaterial({ map: bTex, roughness: 0.75 })
+    );
+    plaque.rotation.y = Math.PI;
+    plaque.position.set(stallXs[bi], portalH + 0.45, -L - wallT * 0.5 - 0.12);
+    if (bi === 1) plaque.position.set(-2.35, portalH + 0.34, -L - wallT * 0.5 - 0.12);
+    g.add(plaque);
+  }
+
+  // 6. Animated double-leaf steel gate on the center active pull-out bay (x ∈ [-3, +3], z = -L)
+  const makeGateLeaf = (side: -1 | 1): THREE.Group => {
+    const pivot = new THREE.Group();
+    pivot.position.set(side * (portalW * 0.5 - 0.04), 0, -L - 0.06);
+    pivot.userData.noMerge = true;
+    const lw = portalW * 0.5 - 0.08;
+    const lh = portalH - 0.12;
+    const cx = -side * lw * 0.5;
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(lw, lh, 0.12), gateMat);
+    panel.position.set(cx, lh * 0.5, 0);
+    const band = new THREE.Mesh(new THREE.BoxGeometry(lw - 0.1, 0.42, 0.15), hazardMat);
+    band.position.set(cx, 1.15, 0);
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(lw * 0.42, 0.43, 0.16), whiteMat);
+    stripe.position.set(cx, 1.15, 0);
+    const win = new THREE.Mesh(new THREE.BoxGeometry(lw - 0.7, 1.45, 0.15), glassWinMat);
+    win.position.set(cx, 3.85, 0);
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(0.14, lh, 0.16), steelMat);
+    frame.position.set(cx - side * (lw * 0.5 - 0.07), lh * 0.5, 0);
+    for (const m of [panel, band, stripe, win, frame]) m.userData.noMerge = true;
+    pivot.add(panel, band, stripe, win, frame);
+    g.add(pivot);
+    dynRoots.push(pivot);
+    return pivot;
+  };
+  const leftPivot = makeGateLeaf(-1);
+  const rightPivot = makeGateLeaf(1);
+
+  // 7. Interior slender cast-iron columns, overhead steel trusses (above 5.55 m wire!), skylights & pendant lamps
+  const sb = new StrutBatch();
+  const pendantMat = new THREE.MeshBasicMaterial({ color: '#ffdf9e' });
+  for (let z = -3.5; z >= -L + 3; z -= 7.0) {
+    for (const cx of [-3.8, 3.8]) {
+      sb.add(new THREE.Vector3(cx, 0, z), new THREE.Vector3(cx, 7.0, z), 0.34);
+    }
+    // Horizontal truss chord at y = 7.0 (1.45 m cleanly above 5.55 m contact wire!)
+    sb.add(new THREE.Vector3(-hW + 0.4, 7.0, z), new THREE.Vector3(hW - 0.4, 7.0, z), 0.24);
+    sb.add(new THREE.Vector3(-hW + 0.4, H, z), new THREE.Vector3(hW - 0.4, H, z), 0.22);
+    for (let tx = -10.5; tx <= 10.5; tx += 3.5) {
+      sb.add(new THREE.Vector3(tx, 7.0, z), new THREE.Vector3(tx, H, z), 0.14);
+    }
+    // Contact-wire dropper hanger right on center stall truss
+    sb.add(new THREE.Vector3(0, 7.0, z), new THREE.Vector3(0, WIRE_BASE_HEIGHT + 0.04, z), 0.045);
+
+    // Warm industrial hanging pendant lamps above center & side aisles
+    for (const lx of [-2.4, 2.4, -7.6, 7.6]) {
+      const shade = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.24, 10, 1, true), steelMat);
+      shade.position.set(lx, 6.55, z);
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 6), pendantMat);
+      bulb.position.set(lx, 6.42, z);
+      g.add(shade, bulb);
+    }
+  }
+  g.add(sb.build(steelMat, false));
+
+  // Twin sloped corrugated tin roof decks with central raised glass skylight monitor
+  const roofHalfSpan = Math.hypot(hW + 0.6, 2.6);
+  const roofSlope = Math.atan2(2.6, hW + 0.6);
+  for (const sx of [-1, 1]) {
+    const slab = new THREE.Mesh(new THREE.BoxGeometry(roofHalfSpan, 0.22, L + 1.4), tinMat);
+    slab.position.set(sx * (hW * 0.5 + 0.15), H + 1.35, -L * 0.5);
+    slab.rotation.z = -sx * roofSlope;
+    slab.castShadow = true;
+    g.add(slab);
+  }
+  const skyCap = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.2, L - 2), tinMat);
+  skyCap.position.set(0, H + 3.45, -L * 0.5);
+  g.add(skyCap);
+  for (const sx of [-2.55, 2.55]) {
+    const skyGl = new THREE.Mesh(new THREE.PlaneGeometry(L - 2.4, 1.05), glassWinMat);
+    skyGl.rotation.y = sx > 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+    skyGl.position.set(sx, H + 2.88, -L * 0.5);
+    g.add(skyGl);
+  }
+
+  // Soft warm interior fill light inside the center stall (no shadows, fast & cozy!)
+  const hallLight = new THREE.PointLight('#ffdca0', 2.4, 38, 1.4);
+  hallLight.position.set(0, 5.9, -22);
+  g.add(hallLight);
+
+  // 8. Depot yard props: toolboxes, spare wheelsets, 15 km/h exit sign, dispatcher booth & side perimeter fence
+  const booth = new THREE.Mesh(new THREE.BoxGeometry(4.2, 3.2, 4.4), brickMat);
+  booth.position.set(11.8, 1.6, -L - 5.2);
+  const boothRoof = new THREE.Mesh(new THREE.BoxGeometry(4.9, 0.26, 5.1), steelMat);
+  boothRoof.position.set(11.8, 3.3, -L - 5.2);
+  const boothWin = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 1.25), new THREE.MeshBasicMaterial({ color: '#ffd996' }));
+  boothWin.rotation.y = -Math.PI * 0.5;
+  boothWin.position.set(9.68, 1.95, -L - 5.2);
+  g.add(booth, boothRoof, boothWin);
+
+  // 15 km/h speed limit disc right beside the exit gate
+  const limTex = makeSignTexture('15', 'ДЕПО', '#efe6cf', '#181614', '#b52b1f', 128, 128);
+  extraTextures.push(limTex);
+  const limPost = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.045, 3.0, 6), steelMat);
+  limPost.position.set(4.1, 1.5, -L - 2.2);
+  const limDisc = new THREE.Mesh(
+    new THREE.CircleGeometry(0.42, 14),
+    new THREE.MeshStandardMaterial({ map: limTex, roughness: 0.7 })
+  );
+  limDisc.position.set(4.1, 3.05, -L - 2.15);
+  g.add(limPost, limDisc);
+
+  // Spare wheelsets & red tool cabinets tucked along the side columns
+  for (const [px, pz] of [[-4.9, -8], [-4.9, -30], [4.9, -12], [4.9, -34]] as const) {
+    const cab = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.15, 1.6), hazardMat);
+    cab.position.set(px, 0.575, pz);
+    g.add(cab);
+  }
+  // Low brick-and-iron side courtyard fences (front fan completely open!)
+  for (const sx of [-1, 1]) {
+    const fence = new THREE.Mesh(new THREE.BoxGeometry(0.35, 1.8, 34), brickMat);
+    fence.position.set(sx * (hW + 2.0), 0.9, -L - 17);
+    g.add(fence);
+  }
+
+  root.add(g);
+
+  // 9. Actual drivable rails, overhead contact wire, yard fork frog & main-line merge frogs!
+  const frogMat = new THREE.MeshStandardMaterial({ color: '#45433f', roughness: 0.72, metalness: 0.65 });
+  for (let ei = 0; ei < depot.exits.length; ei++) {
+    const ex = depot.exits[ei];
+    let renderTrack = ex.track;
+    // Slice secondary branching exit strictly after forkS so shared stem inside the hall has zero z-fighting
+    if (ei > 0) {
+      const startIdx = Math.max(0, ex.track.samples.findIndex((sm) => sm.s >= ex.forkS - 0.65));
+      const sliced = ex.track.samples.slice(startIdx).map((sm) => ({ ...sm, s: sm.s - ex.track.samples[startIdx].s }));
+      if (sliced.length >= 2) {
+        renderTrack = new TrackSpline([], ROUTE_SPECS[ex.routes[0]], {
+          precomputed: {
+            samples: sliced,
+            totalLength: sliced[sliced.length - 1].s,
+            step: ex.track.step,
+            isOpen: true,
+          },
+        });
+      }
+    }
+    buildAgedRails(root, renderTrack, tex, rng, 1, true);
+    buildCatenary(
+      root,
+      renderTrack,
+      tex,
+      rng,
+      3.4,
+      lampBulbMat,
+      false,
+      (sm) => {
+        const globalS = ei === 0 ? sm.s : sm.s + ex.forkS;
+        return globalS < depot.gateS + 8 || globalS > ex.track.totalLength - 10;
+      },
+      false
+    );
+    // Cast-steel merge frog plate where the depot lead joins the main avenue track
+    const mf = ex.mergeFwd.clone().normalize();
+    const mr = new THREE.Vector3(-mf.z, 0, mf.x).normalize();
+    const mb = new THREE.Matrix4().makeBasis(mr, WORLD_UP, mf.clone().negate());
+    const mPad = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.032, 3.8), frogMat);
+    mPad.position.set(ex.mergePos.x - mf.x * 1.4, 0.008, ex.mergePos.z - mf.z * 1.4);
+    mPad.quaternion.setFromRotationMatrix(mb);
+    root.add(mPad);
+  }
+  if (depot.exits.length > 1) {
+    const fs = depot.exits[0].track.sample(depot.exits[0].forkS);
+    const fb = new THREE.Matrix4().makeBasis(fs.right, WORLD_UP, fs.forward.clone().negate());
+    const fPad = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.032, 4.2), frogMat);
+    fPad.position.set(fs.basePos.x, 0.008, fs.basePos.z);
+    fPad.quaternion.setFromRotationMatrix(fb);
+    root.add(fPad);
+  }
+
+  // 10. Flanking collision circles for СВ-04 free-roam (leaves center pull-out stall 100% unobstructed!)
+  const cosR = Math.cos(depot.rotY);
+  const sinR = Math.sin(depot.rotY);
+  const toWorldXZ = (lx: number, lz: number): [number, number] => [
+    depot.originX + lx * cosR + lz * sinR,
+    depot.originZ - lx * sinR + lz * cosR,
+  ];
+  for (const lz of [-8, -20, -32]) {
+    for (const lx of [-10.5, 10.5]) {
+      const [wx, wz] = toWorldXZ(lx, lz);
+      depotObstacles.push({ x: wx, z: wz, r: 4.5 });
+    }
+  }
+  const [rx, rz] = toWorldXZ(0, 3.6);
+  depotObstacles.push({ x: rx, z: rz, r: 4.2 });
+
+  const [gx, gz] = toWorldXZ(0, -L);
+  return {
+    gateWorldPos: new THREE.Vector3(gx, 0, gz),
+    leftPivot,
+    rightPivot,
+    lampMat: semLampMat,
+    progress: 0.28, // swings smoothly open as the player begins their shift!
+  };
+}
+
+/** Towering rusted harbor gantry crane for Port Docks (Route 36) */
+function buildDockCrane(root: THREE.Group, x: number, z: number, rotY: number, color: string, tex: TextureLibrary): void {
+  const mat = new THREE.MeshStandardMaterial({
+    map: tex.rustMetal,
+    color,
+    roughness: 0.82,
+    metalness: 0.55,
+  });
+  const g = new THREE.Group();
+  g.position.set(x, 0, z);
+  g.rotation.y = rotY;
+
+  const sb = new StrutBatch();
+  const base = [
+    new THREE.Vector3(-4, 0, -4),
+    new THREE.Vector3(4, 0, -4),
+    new THREE.Vector3(4, 0, 4),
+    new THREE.Vector3(-4, 0, 4),
+  ];
+  const top = [
+    new THREE.Vector3(-2, 22, -2),
+    new THREE.Vector3(2, 22, -2),
+    new THREE.Vector3(2, 22, 2),
+    new THREE.Vector3(-2, 22, 2),
+  ];
+  for (let i = 0; i < 4; i++) {
+    sb.add(base[i], top[i], 0.55);
+    const ni = (i + 1) % 4;
+    sb.add(base[i], top[ni], 0.25);
+    sb.add(top[i], top[ni], 0.45);
+  }
+  // Jib boom
+  const jibTip = new THREE.Vector3(0, 34, 24);
+  const counter = new THREE.Vector3(0, 23, -10);
+  sb.add(new THREE.Vector3(-1.5, 22, 1.5), jibTip, 0.45);
+  sb.add(new THREE.Vector3(1.5, 22, 1.5), jibTip, 0.45);
+  sb.add(new THREE.Vector3(0, 22, -1.5), counter, 0.4);
+  sb.add(counter, jibTip, 0.2);
+  g.add(sb.build(mat, false));
+
+  const cab = new THREE.Mesh(new THREE.BoxGeometry(3.2, 2.8, 3.8), mat);
+  cab.position.set(0, 23.5, 2.2);
+  g.add(cab);
+
+  root.add(g);
+}
+
+/** Atmospheric tropical banyan tree with hanging aerial roots */
+function buildBanyanTree(x: number, z: number, scale: number, rng: () => number, trunkMat: THREE.Material, leafMat: THREE.Material): THREE.Group {
+  const g = new THREE.Group();
+  g.position.set(x, -0.1, z);
+  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.55 * scale, 1.15 * scale, 4.8 * scale, 7), trunkMat);
+  trunk.position.y = 2.4 * scale;
+  trunk.castShadow = true;
+  g.add(trunk);
+
+  // Broad multi-lobe drooping canopy
+  const lobes = 5;
+  for (let i = 0; i < lobes; i++) {
+    const ang = (i / lobes) * Math.PI * 2 + rng();
+    const dist = i === 0 ? 0 : (1.8 + rng() * 1.9) * scale;
+    const rad = (i === 0 ? 3.8 : 2.5 + rng() * 1.3) * scale;
+    const crown = new THREE.Mesh(new THREE.DodecahedronGeometry(rad, 1), leafMat);
+    crown.scale.set(1.25, 0.68, 1.15);
+    crown.position.set(Math.cos(ang) * dist, (5.2 + rng() * 1.4) * scale, Math.sin(ang) * dist);
+    crown.castShadow = true;
+    g.add(crown);
+
+    // Hanging aerial roots
+    if (i > 0) {
+      const rootStrand = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.06 * scale, 0.04 * scale, 4.6 * scale, 5),
+        trunkMat
+      );
+      rootStrand.position.set(Math.cos(ang) * dist * 0.9, 2.3 * scale, Math.sin(ang) * dist * 0.9);
+      g.add(rootStrand);
+    }
+  }
+  return g;
+}
+
+const PAX_OUTFIT_COLORS = ['#c93b2b', '#e09b2d', '#2b7a6b', '#d9d2c0', '#3d5a8a', '#9c3b68', '#5e7a3b', '#c76828'];
+let sharedPaxSkin: THREE.MeshStandardMaterial | null = null;
+let sharedPaxCloths: THREE.MeshStandardMaterial[] | null = null;
+
+/** Stylized waiting Karnapur passenger (sari/kurta/shirt) with shared pooled materials for chunk batching */
+function buildPassenger(rng: () => number): THREE.Group {
+  if (!sharedPaxSkin) {
+    sharedPaxSkin = new THREE.MeshStandardMaterial({ color: '#6b452e', roughness: 0.85 });
+    sharedPaxSkin.userData.shared = true;
+    sharedPaxCloths = PAX_OUTFIT_COLORS.map((c) => {
+      const m = new THREE.MeshStandardMaterial({ color: c, roughness: 0.9 });
+      m.userData.shared = true;
+      return m;
+    });
+  }
+  const clothMat = sharedPaxCloths![Math.floor(rng() * sharedPaxCloths!.length)];
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 1.15, 7), clothMat);
+  body.position.y = 0.68;
+  g.add(body);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 6), sharedPaxSkin);
+  head.position.y = 1.42;
+  g.add(head);
+  return g;
+}
+
+/** Builds the scenic single-track Pine Forest district for Route 12 ("Озеро Сосновое", pines, birches, passing siding!) */
+function buildForestDistrict(
+  root: THREE.Group,
+  chunks: ChunkGrid,
+  tex: TextureLibrary,
+  rng: () => number,
+  waterMeshes: THREE.Mesh[],
+  isClear: (x: number, z: number, minDist: number) => boolean
+): void {
+  // 1. Wide mossy pine-needle forest floor covering x in [-3300, -1150], z in [-2400, 2400]
+  const floorMat = new THREE.MeshStandardMaterial({
+    map: tex.forestFloor,
+    roughness: 0.96,
+  });
+  const forestFloor = new THREE.Mesh(new THREE.PlaneGeometry(2150, 4800), floorMat);
+  forestFloor.rotation.x = -Math.PI * 0.5;
+  forestFloor.position.set(-2225, -0.185, 0);
+  forestFloor.receiveShadow = true;
+  root.add(forestFloor);
+
+  // Gentle soft rolling mossy hill mounds in the western forest (strictly below track surface!)
+  const moundMat = new THREE.MeshStandardMaterial({
+    color: '#465632',
+    roughness: 0.97,
+  });
+  const moundCoords: [number, number, number, number][] = [
+    [-2560, -480, 195, 13.5],
+    [-2600, 60, 215, 16.0],
+    [-2540, 560, 190, 12.2],
+    [-1860, -1160, 190, 10.8],
+    [-1840, 1180, 195, 11.4],
+    [-1360, -1120, 155, 8.2],
+    [-1360, 1120, 155, 8.4],
+    [-2040, 420, 110, 5.4],
+    [-2020, -440, 110, 5.4],
+    [-1490, -360, 96, 4.6],
+    [-1490, 380, 96, 4.6],
+  ];
+  for (const [mx, mz, mr, mh] of moundCoords) {
+    const mound = new THREE.Mesh(
+      new THREE.SphereGeometry(mr, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.5),
+      moundMat
+    );
+    mound.scale.set(1, mh / mr, 1);
+    mound.position.set(mx, -0.25, mz);
+    mound.receiveShadow = true;
+    root.add(mound);
+  }
+
+  // 2. Scenic "Озеро Сосновое" (sandy shoreline ring, rippled water disc, wooden fishing pier & tiny rowboat!)
+  const { centerX: lx, centerZ: lz, radius: lr } = FOREST_LAKE;
+  const shore = new THREE.Mesh(
+    new THREE.RingGeometry(lr - 4, lr + 11, 40),
+    new THREE.MeshStandardMaterial({ color: '#b8a67f', roughness: 0.95 })
+  );
+  shore.rotation.x = -Math.PI * 0.5;
+  shore.position.set(lx, -0.14, lz);
+  shore.receiveShadow = true;
+  root.add(shore);
+
+  const lakeWater = new THREE.Mesh(
+    new THREE.CircleGeometry(lr, 40),
+    new THREE.MeshStandardMaterial({
+      map: tex.water,
+      color: '#2d5c58',
+      roughness: 0.16,
+      metalness: 0.34,
+    })
+  );
+  lakeWater.rotation.x = -Math.PI * 0.5;
+  lakeWater.position.set(lx, -0.075, lz);
+  root.add(lakeWater);
+  waterMeshes.push(lakeWater);
+
+  // Weathered wooden fishing pier on the east shore facing the passing tramway
+  const woodMat = new THREE.MeshStandardMaterial({
+    map: tex.sleeperWood,
+    color: '#6b523b',
+    roughness: 0.92,
+  });
+  const pierGroup = new THREE.Group();
+  const pierX = lx + lr - 2;
+  const pierZ = lz + 8;
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(16, 0.16, 2.8), woodMat);
+  deck.position.set(pierX - 5, 0.24, pierZ);
+  pierGroup.add(deck);
+  for (let i = 0; i < 6; i++) {
+    for (const sz of [-1.1, 1.1]) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 1.1, 6), woodMat);
+      post.position.set(pierX + 1.5 - i * 2.8, -0.05, pierZ + sz);
+      pierGroup.add(post);
+    }
+  }
+  // Tiny moored wooden rowboat bobbing gently beside pier
+  const boat = new THREE.Mesh(
+    new THREE.BoxGeometry(3.4, 0.42, 1.25),
+    new THREE.MeshStandardMaterial({ color: '#8c3b2b', roughness: 0.78 })
+  );
+  boat.position.set(pierX - 11.5, 0.08, pierZ + 2.7);
+  boat.rotation.y = 0.28;
+  pierGroup.add(boat);
+  chunks.addAt(pierX, pierZ, pierGroup);
+
+  // 3. Cosmetic forest passing siding ("разъезд «Сосновый»") beside western straight x ≈ -2280, z in [-75, 75]
+  const sidX = WORLD_LANDMARKS.forestSidingX;
+  const sidGroup = new THREE.Group();
+  const railMat = new THREE.MeshStandardMaterial({ color: '#8f918e', metalness: 0.8, roughness: 0.36 });
+  const sidBedMat = new THREE.MeshStandardMaterial({ color: '#5b564e', roughness: 0.96 });
+  const halfG = TRACK_GAUGE * 0.5;
+  const sidZ0 = -75;
+  const sidZ1 = 75;
+  const sidSegs = 24;
+  for (let i = 0; i < sidSegs; i++) {
+    const z0 = THREE.MathUtils.lerp(sidZ0, sidZ1, i / sidSegs);
+    const z1 = THREE.MathUtils.lerp(sidZ0, sidZ1, (i + 1) / sidSegs);
+    const zm = (z0 + z1) * 0.5;
+    const ym = getForestElevation(sidX, zm);
+    const len = z1 - z0 + 0.08;
+    const bed = new THREE.Mesh(new THREE.BoxGeometry(2.7, 0.14, len), sidBedMat);
+    bed.position.set(sidX, ym - 0.09, zm);
+    sidGroup.add(bed);
+    for (const sx of [-1, 1]) {
+      const r = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.05, len), railMat);
+      r.position.set(sidX + sx * halfG, ym + 0.01, zm);
+      sidGroup.add(r);
+    }
+  }
+  for (let z = sidZ0; z <= sidZ1; z += 0.95) {
+    const ym = getForestElevation(sidX, z);
+    const sl = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.04, 0.22), woodMat);
+    sl.position.set(sidX, ym - 0.01, z);
+    sidGroup.add(sl);
+  }
+  // Curved turnout lead rails & classic red/white switch lantern targets at both ends
+  for (const endSign of [-1, 1] as const) {
+    const zEnd = endSign * sidZ1;
+    const zJoin = endSign * (sidZ1 + 14);
+    const ym = getForestElevation(sidX + 2.0, (zEnd + zJoin) * 0.5);
+    const dx = 4.2;
+    const dz = zJoin - zEnd;
+    const ang = Math.atan2(dx, dz);
+    const len = Math.hypot(dx, dz);
+    for (const sx of [-1, 1]) {
+      const lrMesh = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.048, len), railMat);
+      lrMesh.position.set((sidX + -2280) * 0.5 + sx * halfG, ym + 0.008, (zEnd + zJoin) * 0.5);
+      lrMesh.rotation.y = ang;
+      sidGroup.add(lrMesh);
+    }
+    const swPost = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 1.35, 6), woodMat);
+    swPost.position.set(sidX - 1.8, ym + 0.65, zEnd);
+    const swFlag = new THREE.Mesh(
+      new THREE.BoxGeometry(0.32, 0.32, 0.05),
+      new THREE.MeshStandardMaterial({ color: '#c43222', roughness: 0.55 })
+    );
+    swFlag.position.set(sidX - 1.8, ym + 1.32, zEnd);
+    sidGroup.add(swPost, swFlag);
+  }
+  chunks.addAt(sidX, 0, sidGroup);
+
+  // 4. Instanced lush forest: pines/spruces, silver birches, fern bushes & mossy boulders (6 draw calls total!)
+  const inLake = (x: number, z: number, pad = 12) => Math.hypot(x - lx, z - lz) < lr + pad;
+  const nearSiding = (x: number, z: number) => Math.abs(x - sidX) < 5.5 && Math.abs(z) < sidZ1 + 16;
+
+  const pineTrunkMat = new THREE.MeshStandardMaterial({ color: '#473222', roughness: 0.95 });
+  const pineDarkMat = new THREE.MeshStandardMaterial({ color: '#274427', roughness: 0.92 });
+  const pineMidMat = new THREE.MeshStandardMaterial({ color: '#33592f', roughness: 0.9 });
+  const birchBarkMat = new THREE.MeshStandardMaterial({ color: '#e2ded5', roughness: 0.85 });
+  const birchLeafMat = new THREE.MeshStandardMaterial({ color: '#5f8a42', roughness: 0.88 });
+  const fernMat = new THREE.MeshStandardMaterial({ color: '#3d6329', roughness: 0.94 });
+  const rockMat = new THREE.MeshStandardMaterial({ color: '#6b6f64', roughness: 0.95 });
+
+  const pineTrunks: THREE.Matrix4[] = [];
+  const pineLow: THREE.Matrix4[] = [];
+  const pineTop: THREE.Matrix4[] = [];
+  const birchTrunks: THREE.Matrix4[] = [];
+  const birchCrowns: THREE.Matrix4[] = [];
+  const fernMats: THREE.Matrix4[] = [];
+  const rockMats: THREE.Matrix4[] = [];
+  const dummy = new THREE.Object3D();
+
+  const trySampleForestPt = (minTrackDist: number): [number, number] | null => {
+    const x = -2680 + rng() * 1490;
+    const z = -1240 + rng() * 2480;
+    if (inLake(x, z, 11) || nearSiding(x, z)) return null;
+    if (!isClear(x, z, minTrackDist)) return null;
+    return [x, z];
+  };
+
+  // Tiered tall pines & spruces (680)
+  for (let i = 0; i < 2900 && pineTrunks.length < 1050; i++) {
+    const pt = trySampleForestPt(5.8);
+    if (!pt) continue;
+    const [x, z] = pt;
+    const y = Math.max(-0.2, getForestElevation(x, z) * 0.72 - 0.15);
+    const sc = 0.85 + rng() * 1.15;
+    const ry = rng() * Math.PI * 2;
+    const lean = (rng() - 0.5) * 0.08;
+    dummy.position.set(x, y + 3.0 * sc, z);
+    dummy.rotation.set(lean, ry, -lean * 0.5);
+    dummy.scale.set(sc, sc, sc);
+    dummy.updateMatrix();
+    pineTrunks.push(dummy.matrix.clone());
+
+    dummy.position.set(x, y + 6.2 * sc, z);
+    dummy.scale.set(sc * (0.9 + rng() * 0.25), sc, sc * (0.9 + rng() * 0.25));
+    dummy.updateMatrix();
+    pineLow.push(dummy.matrix.clone());
+
+    dummy.position.set(x, y + 9.4 * sc, z);
+    dummy.scale.set(sc * 0.72, sc * 0.9, sc * 0.72);
+    dummy.updateMatrix();
+    pineTop.push(dummy.matrix.clone());
+  }
+
+  // Slender white-barked silver birches (270)
+  for (let i = 0; i < 1500 && birchTrunks.length < 440; i++) {
+    const pt = trySampleForestPt(5.4);
+    if (!pt) continue;
+    const [x, z] = pt;
+    const y = Math.max(-0.2, getForestElevation(x, z) * 0.72 - 0.15);
+    const sc = 0.8 + rng() * 0.85;
+    dummy.position.set(x, y + 3.4 * sc, z);
+    dummy.rotation.set((rng() - 0.5) * 0.1, rng() * Math.PI, (rng() - 0.5) * 0.1);
+    dummy.scale.set(sc, sc, sc);
+    dummy.updateMatrix();
+    birchTrunks.push(dummy.matrix.clone());
+
+    dummy.position.set(x, y + 6.8 * sc, z);
+    dummy.scale.set(sc * 1.15, sc * 1.35, sc * 1.15);
+    dummy.updateMatrix();
+    birchCrowns.push(dummy.matrix.clone());
+  }
+
+  // Low fern shrubs & mossy boulders scattered near tracks & lake shore
+  for (let i = 0; i < 1100 && fernMats.length < 360; i++) {
+    const pt = trySampleForestPt(3.8);
+    if (!pt) continue;
+    const [x, z] = pt;
+    const y = Math.max(-0.18, getForestElevation(x, z) * 0.78 - 0.12);
+    const sc = 0.65 + rng() * 0.95;
+    dummy.position.set(x, y + 0.45 * sc, z);
+    dummy.rotation.set(0, rng() * Math.PI, 0);
+    dummy.scale.set(sc * 1.25, sc * 0.65, sc * 1.25);
+    dummy.updateMatrix();
+    fernMats.push(dummy.matrix.clone());
+  }
+  for (let i = 0; i < 500 && rockMats.length < 130; i++) {
+    const pt = trySampleForestPt(3.9);
+    if (!pt) continue;
+    const [x, z] = pt;
+    const y = Math.max(-0.2, getForestElevation(x, z) * 0.78 - 0.16);
+    const sc = 0.55 + rng() * 1.35;
+    dummy.position.set(x, y + 0.28 * sc, z);
+    dummy.rotation.set(rng() * 0.4, rng() * Math.PI, rng() * 0.4);
+    dummy.scale.set(sc * 1.2, sc * 0.62, sc * 0.95);
+    dummy.updateMatrix();
+    rockMats.push(dummy.matrix.clone());
+  }
+
+  const pushInst = (geo: THREE.BufferGeometry, mat: THREE.Material, mats: THREE.Matrix4[]) => {
+    if (mats.length === 0) return;
+    const im = new THREE.InstancedMesh(geo, mat, mats.length);
+    for (let i = 0; i < mats.length; i++) im.setMatrixAt(i, mats[i]);
+    im.frustumCulled = false;
+    root.add(im);
+  };
+  pushInst(new THREE.CylinderGeometry(0.18, 0.34, 6.2, 6), pineTrunkMat, pineTrunks);
+  pushInst(new THREE.ConeGeometry(2.35, 5.4, 7), pineDarkMat, pineLow);
+  pushInst(new THREE.ConeGeometry(1.75, 4.6, 7), pineMidMat, pineTop);
+  pushInst(new THREE.CylinderGeometry(0.11, 0.2, 6.8, 6), birchBarkMat, birchTrunks);
+  pushInst(new THREE.DodecahedronGeometry(2.0, 0), birchLeafMat, birchCrowns);
+  pushInst(new THREE.DodecahedronGeometry(1.0, 0), fernMat, fernMats);
+  pushInst(new THREE.DodecahedronGeometry(0.85, 0), rockMat, rockMats);
+}
+
+/** Builds one ribbon BufferGeometry along an open or closed TrackSpline */
+function makeOpenTrackRibbon(
+  track: TrackSpline,
+  xLeft: number,
+  xRight: number,
+  yOff: number,
+  uvVScale: number,
+  useWireY = false
+): THREE.BufferGeometry {
+  const n = track.count;
+  const pos = new Float32Array(n * 2 * 3);
+  const uv = new Float32Array(n * 2 * 2);
+  const idx = new Uint32Array((n - 1) * 6);
+  for (let i = 0; i < n; i++) {
+    const s = track.samples[i];
+    const y = (useWireY ? s.wireY : s.pos.y) + yOff;
+    const lx = s.pos.x + s.right.x * xLeft;
+    const lz = s.pos.z + s.right.z * xLeft;
+    const rx = s.pos.x + s.right.x * xRight;
+    const rz = s.pos.z + s.right.z * xRight;
+    const p = i * 6;
+    pos[p] = lx;
+    pos[p + 1] = y;
+    pos[p + 2] = lz;
+    pos[p + 3] = rx;
+    pos[p + 4] = y;
+    pos[p + 5] = rz;
+    const u = i * 4;
+    uv[u] = 0;
+    uv[u + 1] = s.s * uvVScale;
+    uv[u + 2] = 1;
+    uv[u + 3] = s.s * uvVScale;
+    if (i < n - 1) {
+      const a = i * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      const q = i * 6;
+      idx[q] = a;
+      idx[q + 1] = c;
+      idx[q + 2] = b;
+      idx[q + 3] = b;
+      idx[q + 4] = c;
+      idx[q + 5] = d;
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geo.setIndex(new THREE.BufferAttribute(idx, 1));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Builds all inter-route connecting tracks, catenary branches, moving switch blades & glowing 3D direction lanterns */
+function buildSwitchConnectors(
+  root: THREE.Group,
+  chunks: ChunkGrid,
+  links: TrackSwitchLink[],
+  tex: TextureLibrary,
+  extraTextures: THREE.Texture[],
+  wetRoadMats: THREE.MeshStandardMaterial[],
+  dynamicRoots: THREE.Object3D[]
+): SwitchVisual[] {
+  const visuals: SwitchVisual[] = [];
+  if (links.length === 0) return visuals;
+
+  const cobbleBedMat = new THREE.MeshStandardMaterial({
+    map: tex.cobble.map,
+    bumpMap: tex.cobble.bumpMap,
+    bumpScale: 0.04,
+    roughness: 0.86,
+    metalness: 0.08,
+    polygonOffset: true,
+    polygonOffsetFactor: 1,
+  });
+  wetRoadMats.push(cobbleBedMat);
+  const forestBedMat = new THREE.MeshStandardMaterial({
+    map: tex.grass.map,
+    color: '#5a6342',
+    roughness: 0.96,
+    polygonOffset: true,
+    polygonOffsetFactor: 1,
+  });
+  const railMat = new THREE.MeshStandardMaterial({
+    color: '#a9b0b6',
+    metalness: 0.86,
+    roughness: 0.28,
+  });
+  const grooveMat = new THREE.MeshStandardMaterial({ color: '#1b1d1f', roughness: 0.92 });
+  const plateMat = new THREE.MeshStandardMaterial({
+    color: '#2c3034',
+    map: tex.rustMetal,
+    roughness: 0.72,
+    metalness: 0.74,
+  });
+  const bladeMat = new THREE.MeshStandardMaterial({
+    color: '#d8dfe6',
+    metalness: 0.9,
+    roughness: 0.22,
+  });
+  const sleeperMat = new THREE.MeshStandardMaterial({
+    map: tex.sleeperWood,
+    color: '#634f3a',
+    roughness: 0.94,
+  });
+  const boxYellowMat = new THREE.MeshStandardMaterial({
+    color: '#d99e26',
+    roughness: 0.55,
+    metalness: 0.25,
+  });
+  const postMat = new THREE.MeshStandardMaterial({
+    color: '#2a2d30',
+    roughness: 0.78,
+    metalness: 0.65,
+  });
+  const wireMat = new THREE.MeshBasicMaterial({ color: '#1c1e20', side: THREE.DoubleSide });
+  const halfG = TRACK_GAUGE * 0.5;
+  const sleeperGeo = new THREE.BoxGeometry(2.15, 0.06, 0.22);
+  const sleeperMatrices: THREE.Matrix4[] = [];
+  const dummy = new THREE.Object3D();
+
+  for (const link of links) {
+    const tr = link.track;
+    const midSmp = tr.sample(tr.totalLength * 0.5);
+    const bedMat = link.def.isForest ? forestBedMat : cobbleBedMat;
+
+    // 1. Roadbed, flange grooves & twin gleaming steel rails
+    const bed = new THREE.Mesh(makeOpenTrackRibbon(tr, -2.35, 2.35, -0.022, 0.28), bedMat);
+    bed.receiveShadow = true;
+    root.add(bed);
+    for (const sx of [-1, 1]) {
+      const cx = sx * halfG;
+      const groove = new THREE.Mesh(makeOpenTrackRibbon(tr, cx - 0.065, cx + 0.065, 0.016, 0.5), grooveMat);
+      const rail = new THREE.Mesh(makeOpenTrackRibbon(tr, cx - 0.032, cx + 0.032, 0.044, 0.6), railMat);
+      root.add(groove, rail);
+    }
+
+    // Wooden sleepers for forest/transitional connectors
+    if (link.def.isForest) {
+      for (let s = 3.0; s < tr.totalLength - 3.0; s += 0.95) {
+        const smp = tr.sample(s);
+        if (smp.basePos.x > -582) continue;
+        dummy.position.set(smp.pos.x, smp.pos.y + 0.012, smp.pos.z);
+        const m4 = new THREE.Matrix4().makeBasis(smp.right, WORLD_UP, smp.forward.clone().negate());
+        dummy.quaternion.setFromRotationMatrix(m4);
+        dummy.updateMatrix();
+        sleeperMatrices.push(dummy.matrix.clone());
+      }
+    }
+
+    // 2. Overhead sagging contact wire & intermediate catenary poles (skipping 20m near parent junctions)
+    const wire = new THREE.Mesh(makeOpenTrackRibbon(tr, -0.022, 0.022, 0.0, 0.5, true), wireMat);
+    root.add(wire);
+    for (let s = 24; s < tr.totalLength - 24; s += 30) {
+      const smp = tr.sample(s);
+      const pg = new THREE.Group();
+      pg.position.set(smp.pos.x, smp.pos.y, smp.pos.z);
+      const m4 = new THREE.Matrix4().makeBasis(smp.right, WORLD_UP, smp.forward.clone().negate());
+      pg.quaternion.setFromRotationMatrix(m4);
+      const side = link.turnSide;
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 6.2, 6), postMat);
+      pole.position.set(side * 3.1, 3.1, 0);
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(3.25, 0.07, 0.07), postMat);
+      arm.position.set(side * 1.55, smp.wireY - smp.pos.y + 0.2, 0);
+      const dropper = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.22, 5), postMat);
+      dropper.position.set(0, smp.wireY - smp.pos.y + 0.1, 0);
+      pg.add(pole, arm, dropper);
+      chunks.addAt(smp.pos.x, smp.pos.z, pg);
+    }
+
+    // 3. Diverging switch assembly at fromS (tie-plate, animated blade tongues, point motor & glowing 3D indicator!)
+    const s0 = tr.sample(0);
+    const swGroup = new THREE.Group();
+    swGroup.position.set(s0.pos.x, s0.pos.y, s0.pos.z);
+    const m0 = new THREE.Matrix4().makeBasis(s0.right, WORLD_UP, s0.forward.clone().negate());
+    swGroup.quaternion.setFromRotationMatrix(m0);
+    swGroup.userData.noMerge = true;
+
+    // Steel turnout tie-plate pad beneath blades
+    const pad = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.036, 4.4), plateMat);
+    pad.position.set(0, 0.02, -1.6);
+    swGroup.add(pad);
+    // Yellow/black threshold toe bar marking the exact point of divergence
+    const toeBar = new THREE.Mesh(new THREE.BoxGeometry(2.25, 0.045, 0.18), boxYellowMat);
+    toeBar.position.set(0, 0.024, 0.55);
+    swGroup.add(toeBar);
+    // Overhead wire frog plate
+    const frog = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.05, 0.68), boxYellowMat);
+    frog.position.set(0, s0.wireY - s0.pos.y + 0.04, -0.4);
+    swGroup.add(frog);
+
+    // Movable steel switch blade tongues (остряки) hinged at z = -3.6, toe swinging at z = -0.2
+    const makeBlade = (x: number) => {
+      const piv = new THREE.Group();
+      piv.position.set(x, 0.062, -3.55);
+      piv.userData.noMerge = true;
+      const geo = new THREE.BoxGeometry(0.052, 0.046, 3.35);
+      geo.translate(0, 0, 1.675);
+      const mesh = new THREE.Mesh(geo, bladeMat);
+      mesh.userData.noMerge = true;
+      piv.add(mesh);
+      swGroup.add(piv);
+      return piv;
+    };
+    const bladeLeft = makeBlade(-halfG + 0.06);
+    const bladeRight = makeBlade(halfG - 0.06);
+
+    // Electric switch point motor box (электропривод) & tie rod on the outside
+    const boxSide = 1; // right side (driver's viewing side!)
+    const motor = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.28, 0.72), boxYellowMat);
+    motor.position.set(boxSide * 1.48, 0.14, -0.2);
+    const motorLid = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.05, 0.76), postMat);
+    motorLid.position.set(boxSide * 1.48, 0.29, -0.2);
+    const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 1.35, 6), bladeMat);
+    rod.rotation.z = Math.PI * 0.5;
+    rod.position.set(boxSide * 0.72, 0.065, -0.2);
+    swGroup.add(motor, motorLid, rod);
+
+    // Illuminated 3D switch-direction signal lantern (стрелочный указатель) facing approaching tram (+Z)
+    const indX = 2.85;
+    const indZ = 1.6;
+    const indPost = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 3.65, 7), postMat);
+    indPost.position.set(indX, 1.825, indZ);
+    const indHousing = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.68, 0.34), postMat);
+    indHousing.position.set(indX, 3.45, indZ);
+    const hood = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.08, 0.26), postMat);
+    hood.position.set(indX, 3.81, indZ + 0.18);
+    swGroup.add(indPost, indHousing, hood);
+
+    const straightMat = new THREE.MeshBasicMaterial({ color: '#e6fff2' });
+    const divertMat = new THREE.MeshBasicMaterial({ color: '#3b2408' });
+    // Vertical bar `|` = continue straight on main route
+    const barS = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 0.48), straightMat);
+    barS.position.set(indX, 3.45, indZ + 0.18);
+    barS.userData.noMerge = true;
+    // Angled bar `/` or `\` = diverge onto branch toward turnSide!
+    const barD = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 0.48), divertMat);
+    barD.position.set(indX + link.turnSide * 0.02, 3.45, indZ + 0.185);
+    barD.rotation.z = link.turnSide * -0.58;
+    barD.userData.noMerge = true;
+    swGroup.add(barS, barD);
+
+    // Crisp destination route number plate right under the lantern (e.g. "↱ №12")
+    const toSpec = ROUTE_SPECS[link.def.toRoute];
+    const arrow = link.turnSide > 0 ? '↱' : '↰';
+    const plateTex = makeSignTexture(
+      `${arrow} №${toSpec.number}`,
+      'СТРЕЛКА [Y]',
+      '#151a1f',
+      '#ffd166',
+      '#d99e26',
+      192,
+      84
+    );
+    extraTextures.push(plateTex);
+    const signPlate = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.84, 0.36),
+      new THREE.MeshBasicMaterial({ map: plateTex })
+    );
+    signPlate.position.set(indX, 2.86, indZ + 0.12);
+    swGroup.add(signPlate);
+
+    root.add(swGroup);
+    dynamicRoots.push(swGroup);
+    visuals.push({ link, bladeLeft, bladeRight, straightMat, divertMat });
+
+    // 4. Converging merge frog plate at toS
+    const sEnd = tr.sample(tr.totalLength);
+    const endPad = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.036, 3.4), plateMat);
+    endPad.position.set(sEnd.pos.x, sEnd.pos.y + 0.02, sEnd.pos.z);
+    const mEnd = new THREE.Matrix4().makeBasis(sEnd.right, WORLD_UP, sEnd.forward.clone().negate());
+    endPad.quaternion.setFromRotationMatrix(mEnd);
+    chunks.addAt(sEnd.pos.x, sEnd.pos.z, endPad);
+    void midSmp;
+  }
+
+  if (sleeperMatrices.length > 0) {
+    const inst = new THREE.InstancedMesh(sleeperGeo, sleeperMat, sleeperMatrices.length);
+    for (let i = 0; i < sleeperMatrices.length; i++) inst.setMatrixAt(i, sleeperMatrices[i]);
+    inst.receiveShadow = true;
+    root.add(inst);
+  }
+  return visuals;
+}
+
+/**
+ * Builds crisp 3D physical tramway switches (остряки, станина, скользящие подушки,
+ * электропривод, воздушная стрелка КС и светящийся 2/3-путный указатель маршрутов)
+ * at every diverging port of the unified TramNetwork!
+ */
+function buildNetworkSwitches(
+  root: THREE.Group,
+  chunks: ChunkGrid,
+  network: TramNetwork,
+  tex: TextureLibrary,
+  extraTextures: THREE.Texture[],
+  dynamicRoots: THREE.Object3D[]
+): SwitchVisual[] {
+  const visuals: SwitchVisual[] = [];
+  const plateMat = new THREE.MeshStandardMaterial({
+    color: '#2c3035',
+    map: tex.rustMetal,
+    roughness: 0.72,
+    metalness: 0.74,
+  });
+  const chairMat = new THREE.MeshStandardMaterial({
+    color: '#464d54',
+    roughness: 0.62,
+    metalness: 0.78,
+  });
+  const bladeMat = new THREE.MeshStandardMaterial({
+    color: '#dde4ea',
+    metalness: 0.92,
+    roughness: 0.2,
+  });
+  const boxYellowMat = new THREE.MeshStandardMaterial({
+    color: '#e0a224',
+    roughness: 0.5,
+    metalness: 0.28,
+  });
+  const darkMetalMat = new THREE.MeshStandardMaterial({
+    color: '#1b1f24',
+    roughness: 0.68,
+    metalness: 0.62,
+  });
+  const hg = TRACK_GAUGE * 0.5;
+
+  const makeArrowTex = (glyph: string) => {
+    const t = makeSignTexture(glyph, '', '#0e1418', '#ffffff', '#0e1418', 128, 128);
+    extraTextures.push(t);
+    return t;
+  };
+  const texUp = makeArrowTex('↑');
+  const texLeft = makeArrowTex('↰');
+  const texRight = makeArrowTex('↱');
+  const chevTex = makeSignTexture('▼', '', 'rgba(0,0,0,0)', '#f0be4a', 'rgba(0,0,0,0)', 128, 128);
+  extraTextures.push(chevTex);
+
+  for (const sw of network.switches) {
+    const port = network.ports.get(sw.portId);
+    if (!port) continue;
+    const fwd = new THREE.Vector3(port.fx, 0, port.fz).normalize();
+    const right = new THREE.Vector3(-port.fz, 0, port.fx).normalize();
+    const basis = new THREE.Matrix4().makeBasis(right, WORLD_UP, fwd.clone().negate());
+
+    // Static riveted steel switch-bed plate, sliding chair plates & painted approach chevron
+    const staticG = new THREE.Group();
+    staticG.position.set(port.x, 0, port.z);
+    staticG.quaternion.setFromRotationMatrix(basis);
+
+    const bed = new THREE.Mesh(new THREE.BoxGeometry(2.12, 0.036, 4.4), plateMat);
+    bed.position.set(0, 0.008, -2.1);
+    staticG.add(bed);
+    for (let k = 0; k < 5; k++) {
+      const chair = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.022, 0.2), chairMat);
+      chair.position.set(0, 0.022, -0.45 - k * 0.88);
+      staticG.add(chair);
+    }
+    // Electric point-motor housing (электропривод) tucked neatly on right edge of switch toe
+    const motorBox = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.24, 0.78), boxYellowMat);
+    motorBox.position.set(1.48, 0.12, -0.55);
+    staticG.add(motorBox);
+    const motorLid = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.04, 0.82), darkMetalMat);
+    motorLid.position.set(1.48, 0.25, -0.55);
+    staticG.add(motorLid);
+    const tieRod = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.038, 0.075), chairMat);
+    tieRod.position.set(0.35, 0.028, -0.45);
+    staticG.add(tieRod);
+
+    // Overhead wire frog diamond pan at WIRE_BASE_HEIGHT
+    const frogPan = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.04, 1.35), darkMetalMat);
+    frogPan.position.set(0, WIRE_BASE_HEIGHT + 0.03, -0.6);
+    staticG.add(frogPan);
+
+    // Subtle yellow painted warning bar ahead of the switch toe (+Z = approach side)
+    const warnBar = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.5, 0.22),
+      new THREE.MeshBasicMaterial({ color: '#e6b23a', transparent: true, opacity: 0.72, depthWrite: false })
+    );
+    warnBar.rotation.x = -Math.PI * 0.5;
+    warnBar.position.set(0, 0.008, 1.45);
+    staticG.add(warnBar);
+    chunks.addAt(port.x, port.z, staticG);
+
+    // Dynamic animated group: tapered switch blades (остряки) + glowing 3D direction lantern & route strip
+    const swGroup = new THREE.Group();
+    swGroup.position.set(port.x, 0, port.z);
+    swGroup.quaternion.setFromRotationMatrix(basis);
+
+    const makeBlade = (xSign: -1 | 1) => {
+      const piv = new THREE.Group();
+      // Hinge (корень остряка) at z = -0.15; tapered blade points forward toward -Z!
+      piv.position.set(xSign * (hg - 0.07), 0.036, -0.15);
+      const blade = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.044, 3.85), bladeMat);
+      blade.position.set(0, 0, -1.92);
+      piv.add(blade);
+      const tip = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.036, 0.65), bladeMat);
+      tip.position.set(xSign * 0.014, 0, -3.95);
+      piv.add(tip);
+      return piv;
+    };
+    const bladeLeft = makeBlade(-1);
+    const bladeRight = makeBlade(1);
+    swGroup.add(bladeLeft, bladeRight);
+
+    // Post + multi-aspect overhead/curbside direction lantern mounted cleanly to the right (x = +2.45 m)
+    const indX = 2.42;
+    const indZ = 0.25;
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.064, 4.15, 7), darkMetalMat);
+    post.position.set(indX, 2.08, indZ);
+    swGroup.add(post);
+
+    const hasLeft = sw.branches.some((b) => b.turnSide === -1);
+    const hasStraight = sw.branches.some((b) => b.turnSide === 0);
+    const hasRight = sw.branches.some((b) => b.turnSide === 1);
+    const lampBoxW = 0.96;
+    const lampBox = new THREE.Mesh(new THREE.BoxGeometry(lampBoxW, 0.44, 0.2), darkMetalMat);
+    lampBox.position.set(indX, 3.65, indZ);
+    swGroup.add(lampBox);
+
+    const leftMat = new THREE.MeshBasicMaterial({ map: texLeft, color: '#262014' });
+    const straightMat = new THREE.MeshBasicMaterial({ map: texUp, color: '#e6fff2' });
+    const rightMat = new THREE.MeshBasicMaterial({ map: texRight, color: '#262014' });
+    const lGeo = new THREE.PlaneGeometry(0.28, 0.28);
+    if (hasLeft) {
+      const m = new THREE.Mesh(lGeo, leftMat);
+      m.position.set(indX - 0.3, 3.65, indZ + 0.11);
+      swGroup.add(m);
+    }
+    if (hasStraight) {
+      const m = new THREE.Mesh(lGeo, straightMat);
+      m.position.set(indX, 3.65, indZ + 0.11);
+      swGroup.add(m);
+    }
+    if (hasRight) {
+      const m = new THREE.Mesh(lGeo, rightMat);
+      m.position.set(indX + 0.3, 3.65, indZ + 0.11);
+      swGroup.add(m);
+    }
+
+    // Crisp swappable route-number plate directly beneath lantern showing active branch routes!
+    const branchPlates: THREE.Object3D[] = sw.branches.map((br) => {
+      const nums = br.routes.map((r) => ROUTE_SPECS[r].number).join(' · ');
+      const arrow = br.turnSide === 0 ? '↑' : br.turnSide < 0 ? '↰' : '↱';
+      const pTex = makeSignTexture(
+        `${arrow} №${nums}`,
+        br.label.slice(0, 20),
+        '#11181e',
+        br.turnSide === 0 ? '#a8ffd0' : '#ffd066',
+        br.turnSide === 0 ? '#2e8c62' : '#d99e26',
+        256,
+        92
+      );
+      extraTextures.push(pTex);
+      const plate = new THREE.Mesh(
+        new THREE.PlaneGeometry(1.18, 0.42),
+        new THREE.MeshBasicMaterial({ map: pTex })
+      );
+      plate.position.set(indX, 3.16, indZ + 0.11);
+      swGroup.add(plate);
+      return plate;
+    });
+
+    root.add(swGroup);
+    dynamicRoots.push(swGroup);
+    visuals.push({
+      netSwitch: sw,
+      bladeLeft,
+      bladeRight,
+      straightMat,
+      divertMat: rightMat,
+      leftMat,
+      rightMat,
+      branchPlates,
+    });
+  }
+
+  // Also add sleek cast-steel merge frog plates at every converging port (incoming.length >= 2)
+  for (const port of network.ports.values()) {
+    if (port.incoming.length < 2) continue;
+    const fwd = new THREE.Vector3(port.fx, 0, port.fz).normalize();
+    const right = new THREE.Vector3(-port.fz, 0, port.fx).normalize();
+    const basis = new THREE.Matrix4().makeBasis(right, WORLD_UP, fwd.clone().negate());
+    const pad = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.032, 3.6), plateMat);
+    pad.position.set(port.x - fwd.x * 1.6, 0.006, port.z - fwd.z * 1.6);
+    pad.quaternion.setFromRotationMatrix(basis);
+    chunks.addAt(port.x, port.z, pad);
+  }
+
+  return visuals;
+}
+
+/** Builds the ONE unified shared 3D city of Karnapur containing ALL 6 routes progressively with spatial chunking & batching */
+export async function buildSharedWorldAsync(
+  bundles: Map<RouteId, RouteTrackBundle>,
+  tex: TextureLibrary,
+  onProgress?: (progress: number, label: string) => void,
+  switchLinks: TrackSwitchLink[] = [],
+  network?: TramNetwork
+): Promise<WorldHandles> {
+  const root = new THREE.Group();
+  const chunks = new ChunkGrid(240);
+  root.add(chunks.parent);
+  const rng = mulberry32(412171822);
+  const extraTextures: THREE.Texture[] = [];
+  const waterMeshes: THREE.Mesh[] = [];
+  const wetRoadMats: THREE.MeshStandardMaterial[] = [];
+  const routeList = ROUTE_ORDER.map((id) => bundles.get(id)!).filter(Boolean);
+  onProgress?.(0.05, 'Подготавливаем рельеф и реки Карнапура…');
+
+  // Shared emissive facade materials (warm window glow ramps up smoothly in dusk!)
+  const facadeMats = tex.facades.map(
+    (f) =>
+      new THREE.MeshStandardMaterial({
+        map: f.map,
+        emissiveMap: f.emissiveMap,
+        emissive: new THREE.Color('#ffbe66'),
+        emissiveIntensity: 0.05,
+        bumpMap: f.bumpMap,
+        bumpScale: 0.05,
+        roughness: 0.88,
+      })
+  );
+  const warehouseMat = new THREE.MeshStandardMaterial({
+    map: tex.warehouseFacade.map,
+    roughness: 0.88,
+    metalness: 0.35,
+  });
+  const lampBulbMat = new THREE.MeshBasicMaterial({ color: '#ffcf73' });
+
+  // 1. Ground plane (carefully cut open under Karna River & Sagar Canal!)
+  const groundMat = new THREE.MeshStandardMaterial({
+    map: tex.ground,
+    roughness: 0.96,
+  });
+  const addGroundPatch = (w: number, d: number, x: number, z: number) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), groundMat);
+    m.rotation.x = -Math.PI * 0.5;
+    m.position.set(x, -0.22, z);
+    m.receiveShadow = true;
+    root.add(m);
+  };
+  // 4 seamless ground patches leaving crisp cutouts under Karna River & Sagar Canal!
+  const { riverHalfWidth } = MAIN_BRIDGE;
+  const { canalStartX, centerZ: cZ, canalHalfWidth: cHW } = CANAL_BRIDGE;
+  const cZ0 = cZ - cHW;
+  const cZ1 = cZ + cHW;
+  const hw = WORLD_LANDMARKS.worldHalfW;
+  const hd = WORLD_LANDMARKS.worldHalfD;
+  addGroundPatch(hw - riverHalfWidth, hd * 2, -(hw + riverHalfWidth) * 0.5, 0);
+  addGroundPatch(canalStartX - riverHalfWidth, hd * 2, (canalStartX + riverHalfWidth) * 0.5, 0);
+  addGroundPatch(hw - canalStartX, cZ0 + hd, (hw + canalStartX) * 0.5, (-hd + cZ0) * 0.5);
+  addGroundPatch(hw - canalStartX, hd - cZ1, (hw + canalStartX) * 0.5, (cZ1 + hd) * 0.5);
+
+  // 2. Roadbed ribbons (asphalt, cobble, grass/maidan, viaduct)
+  const makeRoadMat = (
+    surf: 'asphalt' | 'cobble' | 'grass',
+    rough: number
+  ): THREE.MeshStandardMaterial => {
+    const set = tex[surf];
+    const params: THREE.MeshStandardMaterialParameters = {
+      map: set.map,
+      bumpScale: surf === 'cobble' ? 0.06 : 0.035,
+      roughness: rough,
+      metalness: surf === 'grass' ? 0.0 : 0.08,
+    };
+    if (set.bumpMap) params.bumpMap = set.bumpMap;
+    if (set.roughnessMap) params.roughnessMap = set.roughnessMap;
+    const m = new THREE.MeshStandardMaterial(params);
+    if (surf !== 'grass') wetRoadMats.push(m);
+    return m;
+  };
+  const asphaltMat = makeRoadMat('asphalt', 0.86);
+  const cobbleMat = makeRoadMat('cobble', 0.82);
+  const grassBedMat = makeRoadMat('grass', 0.96);
+  const ballastMat = new THREE.MeshStandardMaterial({
+    map: tex.asphalt.map,
+    color: '#7a7062',
+    roughness: 0.97,
+    metalness: 0.0,
+  });
+  const swMat = new THREE.MeshStandardMaterial({ map: tex.sidewalk, roughness: 0.9 });
+  const curbMat = new THREE.MeshStandardMaterial({ color: '#5d5548', roughness: 0.92 });
+  const masonryMat = new THREE.MeshStandardMaterial({ map: tex.masonry, roughness: 0.92 });
+  const weedMat = new THREE.MeshStandardMaterial({
+    map: tex.weedTuft,
+    alphaTest: 0.38,
+    side: THREE.DoubleSide,
+    roughness: 0.92,
+  });
+  const weedGeo = new THREE.PlaneGeometry(0.65, 0.42);
+  weedGeo.translate(0, 0.2, 0);
+  const weedMats: THREE.Matrix4[] = [];
+  const puddleMats: THREE.Matrix4[] = [];
+  const bollardMats: THREE.Matrix4[] = [];
+  const binMats: THREE.Matrix4[] = [];
+  const limitTexCache = new Map<number, THREE.CanvasTexture>();
+  const limitMatCache = new Map<number, THREE.MeshStandardMaterial>();
+  const postMat = new THREE.MeshStandardMaterial({ color: '#3b332b', roughness: 0.9, metalness: 0.55 });
+  const dummy = new THREE.Object3D();
+
+  // Build roadbeds, aged rails, sidewalks, viaduct/embankment walls, clutter & catenary ONCE per physical network edge!
+  const trackItems = network
+    ? network.edgeList.map((e) => ({
+        id: e.id,
+        label: e.label,
+        mainTrack: e.spline,
+        oncomingTrack: null as TrackSpline | null,
+        isSingle: e.isSingleTrack,
+        isSpine: e.isSpine,
+        isTurnout: e.isTurnout,
+        isLoop: e.isLoop,
+        isDogbone: e.isSpine,
+        isOpen: true,
+        isRoughLine: e.id === 'cor_ne' || e.id === 'riv_ne_s',
+      }))
+    : routeList.map((b) => ({
+        id: b.spec.id,
+        label: `маршрут №${b.spec.number}`,
+        mainTrack: b.mainTrack,
+        oncomingTrack: b.oncomingTrack,
+        isSingle: Boolean(b.spec.isSingleTrack),
+        isSpine: Boolean(b.spec.isDogbone),
+        isTurnout: false,
+        isLoop: false,
+        isDogbone: Boolean(b.spec.isDogbone),
+        isOpen: false,
+        isRoughLine: b.spec.id === 'route18',
+      }));
+
+  // 4 paved junction intersection plazas + forest-branch turnout apron (ZERO duplicate-ribbon z-fighting!)
+  if (network) {
+    const plazaHubMat = new THREE.MeshStandardMaterial({
+      map: tex.cobble.map,
+      bumpMap: tex.cobble.bumpMap,
+      bumpScale: 0.035,
+      color: '#8f887b',
+      roughness: 0.88,
+      metalness: 0.06,
+      polygonOffset: true,
+      polygonOffsetFactor: 2,
+      polygonOffsetUnits: 2,
+    });
+    wetRoadMats.push(plazaHubMat);
+    const zebraMat = new THREE.MeshBasicMaterial({ color: '#d8d2c2', transparent: true, opacity: 0.42 });
+    for (const h of network.hubs) {
+      const sz = h.halfSize * 2 + 2;
+      const slab = new THREE.Mesh(new THREE.PlaneGeometry(sz, sz), plazaHubMat);
+      slab.rotation.x = -Math.PI * 0.5;
+      slab.position.set(h.x, -0.074, h.z);
+      slab.receiveShadow = true;
+      root.add(slab);
+      // Crisp crosswalk zebra dashes along the 4 hub entrance edges
+      for (const side of [-1, 1]) {
+        for (let k = -3; k <= 3; k++) {
+          const zH = new THREE.Mesh(new THREE.PlaneGeometry(1.9, 0.55), zebraMat);
+          zH.rotation.x = -Math.PI * 0.5;
+          zH.position.set(h.x + side * (h.halfSize - 2.4), -0.062, h.z + k * 1.45);
+          root.add(zH);
+          const zV = new THREE.Mesh(new THREE.PlaneGeometry(0.55, 1.9), zebraMat);
+          zV.rotation.x = -Math.PI * 0.5;
+          zV.position.set(h.x + k * 1.45, -0.062, h.z + side * (h.halfSize - 2.4));
+          root.add(zV);
+        }
+      }
+    }
+    // Paved Y-switch apron just west of Площадь Ратуши (W2_W_out / W2_W_in forest split)
+    const fApron = new THREE.Mesh(new THREE.PlaneGeometry(50, 54), plazaHubMat);
+    fApron.rotation.x = -Math.PI * 0.5;
+    fApron.position.set(-1178, -0.075, 0);
+    fApron.receiveShadow = true;
+    root.add(fApron);
+  }
+
+  // Pre-collect coarse rail positions across all edges so poles never block adjacent tracks or turnouts
+  const allRailPts: { x: number; z: number; eid: string }[] = [];
+  if (network) {
+    for (const e of network.edgeList) {
+      for (let i = 0; i < e.spline.count; i += 6) {
+        const p = e.spline.samples[i].basePos;
+        allRailPts.push({ x: p.x, z: p.z, eid: e.id });
+      }
+    }
+    for (const d of network.depots) {
+      for (const ex of d.exits) {
+        for (let i = 0; i < ex.track.count; i += 4) {
+          const p = ex.track.samples[i].basePos;
+          allRailPts.push({ x: p.x, z: p.z, eid: ex.id });
+        }
+      }
+    }
+  }
+  const isPoleClearOfOtherTracks = (px: number, pz: number, ownEid: string): boolean => {
+    if (network?.isInsideHub(px, pz, 1.5)) return false;
+    const minD2 = 4.6 * 4.6;
+    for (let i = 0; i < allRailPts.length; i++) {
+      const rp = allRailPts[i];
+      if (rp.eid === ownEid) continue;
+      const dx = px - rp.x;
+      const dz = pz - rp.z;
+      if (dx * dx + dz * dz < minD2) return false;
+    }
+    return true;
+  };
+
+  for (let rIdx = 0; rIdx < trackItems.length; rIdx++) {
+    const item = trackItems[rIdx];
+    const { mainTrack, oncomingTrack, isSingle, isSpine, isTurnout, isLoop, isOpen, isRoughLine } = item;
+    if (rIdx % 5 === 0) {
+      onProgress?.(
+        0.08 + (rIdx / trackItems.length) * 0.38,
+        `Прокладываем общие пути: ${item.label}…`
+      );
+    }
+
+    // Short hub turnout/crossing curves draw ONLY rails + overhead wire (plaza slab sits cleanly beneath!)
+    if (isTurnout) {
+      buildAgedRails(root, mainTrack, tex, rng, 1, true);
+      buildCatenary(root, mainTrack, tex, rng, 0, lampBulbMat, false, () => true, false);
+      continue;
+    }
+
+  const leftEdge = (s: TrackSample): number => {
+    if (isSingle) return -2.45;
+    if (isSpine) return -MAIN_BRIDGE.trackHalfSep; // meets twin rail cleanly at z = 0 with ZERO overlap!
+    if (isLoop) return -2.1;
+    if (s.surface === 'grass') return -2.45;
+    return network ? -5.8 : -11.6;
+  };
+  const rightEdge = (s: TrackSample): number => {
+    if (isSingle || s.surface === 'grass') return 2.55;
+    if (isLoop) return 3.6;
+    return isSpine ? 7.2 : network ? 6.8 : 7.6;
+  };
+
+  const notInHub = (s: TrackSample): boolean => !network || !network.isInsideHub(s.basePos.x, s.basePos.z, -2.5);
+  const addSurfaceRibbon = (
+    mat: THREE.Material,
+    yOff: number,
+    uvU: number,
+    uvV: number,
+    pred: (s: TrackSample) => boolean,
+    customLeft?: (s: TrackSample) => number,
+    customRight?: (s: TrackSample) => number
+  ) => {
+    const geo = buildRibbonGeometry(
+      mainTrack.samples,
+      customLeft ?? leftEdge,
+      customRight ?? rightEdge,
+      yOff,
+      uvU,
+      uvV,
+      2,
+      false,
+      (s) => notInHub(s) && pred(s),
+      false,
+      isOpen
+    );
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.receiveShadow = true;
+    root.add(mesh);
+  };
+
+  addSurfaceRibbon(
+    asphaltMat,
+    -0.075,
+    2.2,
+    8.5,
+    (s) => s.surface === 'asphalt' || s.surface === 'viaduct'
+  );
+  addSurfaceRibbon(cobbleMat, -0.072, 2.8, 6.2, (s) => s.surface === 'cobble');
+  // Reserved grass/sleeper bed (narrow single-track for forest & park reserved alleys!)
+  addSurfaceRibbon(
+    grassBedMat,
+    -0.125,
+    1.8,
+    7.0,
+    (s) => s.surface === 'grass',
+    () => -3.2,
+    () => 3.2
+  );
+  // Crushed-stone ballast bed under exposed sleepers on dedicated road-free grass right-of-way!
+  addSurfaceRibbon(
+    ballastMat,
+    -0.105,
+    1.2,
+    6.5,
+    (s) => s.surface === 'grass',
+    () => -1.55,
+    () => 1.55
+  );
+
+  // Raised cracked sidewalks along right outer curb (ONLY on street-running sections — skipped on road-free grass/park/forest!)
+  const notBridge = (s: TrackSample) =>
+    notInHub(s) && s.surface !== 'bridge' && s.surface !== 'canal_bridge' && s.surface !== 'viaduct';
+  const hasStreetRoad = (s: TrackSample) => notBridge(s) && s.surface !== 'grass';
+  const hasSidewalkR = (s: TrackSample) =>
+    hasStreetRoad(s) && !network?.isNearDepotDriveway(s.basePos.x, s.basePos.z);
+  const swInnerR = isSpine ? 7.2 : 6.8;
+  const swOuterR = swInnerR + 3.6;
+  if (!isSingle && !isLoop) {
+    const swOut = new THREE.Mesh(
+      buildRibbonGeometry(mainTrack.samples, swInnerR, swOuterR, 0.14, 1.4, 5.0, 2, false, hasSidewalkR, false, isOpen),
+      swMat
+    );
+    swOut.receiveShadow = true;
+    root.add(swOut);
+
+    root.add(
+      new THREE.Mesh(
+        buildWallRibbon(
+          mainTrack.samples,
+          swInnerR,
+          (s) => s.basePos.y + 0.14,
+          (s) => s.basePos.y - 0.09,
+          2.0,
+          2,
+          false,
+          hasSidewalkR,
+          false,
+          isOpen
+        ),
+        curbMat
+      )
+    );
+
+    if (!isSpine) {
+      const swIn = new THREE.Mesh(
+        buildRibbonGeometry(mainTrack.samples, -9.4, -5.8, 0.14, 1.4, 5.0, 2, false, hasStreetRoad, false, isOpen),
+        swMat
+      );
+      swIn.receiveShadow = true;
+      root.add(swIn);
+    }
+  }
+
+  // Viaduct masonry retaining walls on bridge ramps, OR grassy earthen embankment skirts on hilly/grass tracks!
+  if (isSingle) {
+    const isHill = (s: TrackSample) => s.basePos.y > 0.14;
+    root.add(
+      new THREE.Mesh(
+        buildWallRibbon(mainTrack.samples, 3.15, (s) => s.basePos.y - 0.12, () => -0.5, 4.0, 2, false, isHill, false, isOpen),
+        grassBedMat
+      ),
+      new THREE.Mesh(
+        buildWallRibbon(mainTrack.samples, -3.15, (s) => s.basePos.y - 0.12, () => -0.5, 4.0, 2, true, isHill, false, isOpen),
+        grassBedMat
+      )
+    );
+  } else {
+    const isElevated = (s: TrackSample) =>
+      s.basePos.y > 0.25 && s.surface !== 'bridge' && s.surface !== 'canal_bridge' && s.surface !== 'grass';
+    const isGrassRamp = (s: TrackSample) =>
+      s.basePos.y > 0.16 && s.surface === 'grass';
+    root.add(
+      new THREE.Mesh(
+        buildWallRibbon(
+          mainTrack.samples,
+          swInnerR,
+          (s) => s.basePos.y + 0.95,
+          () => -0.8,
+          4.5,
+          2,
+          true,
+          isElevated,
+          false,
+          isOpen
+        ),
+        masonryMat
+      )
+    );
+    root.add(
+      new THREE.Mesh(
+        buildWallRibbon(
+          mainTrack.samples,
+          swInnerR,
+          (s) => s.basePos.y + 0.95,
+          (s) => s.basePos.y - 0.05,
+          4.5,
+          2,
+          false,
+          isElevated,
+          false,
+          isOpen
+        ),
+        masonryMat
+      ),
+      new THREE.Mesh(
+        buildWallRibbon(mainTrack.samples, 3.15, (s) => s.basePos.y - 0.12, () => -0.5, 4.0, 2, false, isGrassRamp, false, isOpen),
+        grassBedMat
+      ),
+      new THREE.Mesh(
+        buildWallRibbon(mainTrack.samples, -3.15, (s) => s.basePos.y - 0.12, () => -0.5, 4.0, 2, true, isGrassRamp, false, isOpen),
+        grassBedMat
+      )
+    );
+  }
+
+  // 3. Truly aged 3D grooved rails + crooked sleepers + fishplates
+  buildAgedRails(root, mainTrack, tex, rng, 1);
+  if (oncomingTrack) {
+    buildAgedRails(root, oncomingTrack, tex, rng, 2);
+  }
+
+  // 4. Instanced weed/grass tufts poking between & along aged rails + glossy mud puddles!
+  for (let s = 0; s < mainTrack.totalLength; s += 2.0) {
+    const smp = mainTrack.sample(s);
+    if (smp.surface === 'bridge' || smp.surface === 'canal_bridge' || smp.surface === 'viaduct') continue;
+
+    // Dense weeds on grass/depot sleepers, sparse ragged tufts poking through cracked street rails!
+    const weedCount =
+      smp.surface === 'grass'
+        ? 3
+        : smp.roughness > 0.55 && rng() < (isRoughLine ? 0.55 : 0.25)
+          ? 2
+          : 0;
+    for (let k = 0; k < weedCount; k++) {
+      const lat =
+        smp.surface === 'grass'
+          ? (rng() - 0.5) * 4.4
+          : (rng() < 0.5 ? (rng() < 0.5 ? -0.92 : 0.92) : (rng() - 0.5) * 1.1) + (rng() - 0.5) * 0.2;
+      const wx = smp.pos.x + smp.right.x * lat + smp.forward.x * (rng() - 0.5) * 1.4;
+      const wz = smp.pos.z + smp.right.z * lat + smp.forward.z * (rng() - 0.5) * 1.4;
+      const wy = smp.surface === 'grass' ? smp.pos.y - 0.12 : smp.basePos.y - 0.068;
+      const sc = smp.surface === 'grass' ? 0.75 + rng() * 0.95 : 0.35 + rng() * 0.42;
+      for (const rot of [rng() * Math.PI, rng() * Math.PI + Math.PI * 0.5]) {
+        dummy.position.set(wx, wy, wz);
+        dummy.rotation.set(0, rot, 0);
+        dummy.scale.set(sc, sc * (0.8 + rng() * 0.45), 1);
+        dummy.updateMatrix();
+        weedMats.push(dummy.matrix.clone());
+      }
+    }
+
+    // Glossy mud puddles scattered across streets & rails (skipped on road-free grass right-of-way!)
+    const puddleChance =
+      isSingle || smp.surface === 'grass' ? 0 : isRoughLine ? 0.36 : 0.16;
+    if (rng() < puddleChance) {
+      const lat = 1.6 + rng() * 4.8;
+      dummy.position.set(
+        smp.basePos.x + smp.right.x * lat,
+        smp.basePos.y - 0.064,
+        smp.basePos.z + smp.right.z * lat
+      );
+      dummy.rotation.set(-Math.PI * 0.5, 0, rng() * Math.PI * 2);
+      const sx = 1.1 + rng() * 2.4;
+      const sy = 1.4 + rng() * 3.1;
+      dummy.scale.set(sx, sy, 1);
+      dummy.updateMatrix();
+      puddleMats.push(dummy.matrix.clone());
+    }
+  }
+  // Sidewalk gritty Karnapur clutter: chipped concrete bollards & rusted metal bins + speed-limit signs
+  let prevLimit = -1;
+  for (let s = 10; s < mainTrack.totalLength - 8; s += 16) {
+    const smp = mainTrack.sample(s);
+    if (
+      isLoop ||
+      !notInHub(smp) ||
+      network?.isNearDepotDriveway(smp.basePos.x, smp.basePos.z) ||
+      smp.surface === 'bridge' ||
+      smp.surface === 'canal_bridge' ||
+      smp.surface === 'viaduct'
+    ) {
+      continue;
+    }
+    if (!isSingle && smp.surface !== 'grass' && rng() < 0.55) {
+      dummy.position.set(
+        smp.basePos.x + smp.right.x * 8.15,
+        smp.basePos.y + 0.48,
+        smp.basePos.z + smp.right.z * 8.15
+      );
+      dummy.rotation.set((rng() - 0.5) * 0.14, rng() * Math.PI, (rng() - 0.5) * 0.14);
+      dummy.scale.set(1, 0.85 + rng() * 0.3, 1);
+      dummy.updateMatrix();
+      bollardMats.push(dummy.matrix.clone());
+    }
+    if (!isSingle && smp.surface !== 'grass' && rng() < 0.24 && smp.zone !== 'maidan' && smp.zone !== 'forest') {
+      dummy.position.set(
+        smp.basePos.x + smp.right.x * 10.35,
+        smp.basePos.y + 0.52,
+        smp.basePos.z + smp.right.z * 10.35
+      );
+      dummy.rotation.set(0, rng() * Math.PI * 2, (rng() - 0.5) * 0.08);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      binMats.push(dummy.matrix.clone());
+    }
+    // Roadside speed-limit sign where limit changes
+    if (Math.abs(smp.speedLimit - prevLimit) >= 5) {
+      prevLimit = smp.speedLimit;
+      let st = limitTexCache.get(smp.speedLimit);
+      if (!st) {
+        st = makeSignTexture(String(smp.speedLimit), 'КМ/Ч', '#efe6cf', '#181614', '#b52b1f', 128, 128);
+        limitTexCache.set(smp.speedLimit, st);
+        extraTextures.push(st);
+      }
+      const signLat = isSingle || smp.surface === 'grass' ? 2.95 : 7.9;
+      const sg = new THREE.Group();
+      sg.position.set(
+        smp.basePos.x + smp.right.x * signLat,
+        smp.basePos.y,
+        smp.basePos.z + smp.right.z * signLat
+      );
+      const m4s = new THREE.Matrix4().makeBasis(smp.right, WORLD_UP, smp.forward.clone().negate());
+      sg.quaternion.setFromRotationMatrix(m4s);
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.04, 2.8, 6), postMat);
+      pole.position.y = 1.4;
+      sg.add(pole);
+      let lMat = limitMatCache.get(smp.speedLimit);
+      if (!lMat) {
+        lMat = new THREE.MeshStandardMaterial({ map: st, roughness: 0.7 });
+        limitMatCache.set(smp.speedLimit, lMat);
+      }
+      const disc = new THREE.Mesh(new THREE.CircleGeometry(0.38, 12), lMat);
+      disc.position.set(0, 2.85, 0.05);
+      sg.add(disc);
+      chunks.addAt(sg.position.x, sg.position.z, sg);
+    }
+  }
+
+  // 5. Overhead catenary wires, crooked poles & tangled Karnapur cables (skipping hubs & other tracks!)
+  // Road-free dedicated grass sections hug poles closely at 3.3 m; street-running keeps poles on curb at 7.2 m!
+  const poleOff: number | ((s: TrackSample) => number) = isSingle
+    ? 3.1
+    : isLoop
+      ? 3.4
+      : isSpine
+        ? 7.6
+        : (s) => (s.surface === 'grass' ? 3.3 : 7.2);
+  buildCatenary(
+    root,
+    mainTrack,
+    tex,
+    rng,
+    poleOff,
+    lampBulbMat,
+    !isSingle && !isLoop,
+    (s) => {
+      if (s.surface === 'bridge' || s.surface === 'canal_bridge') return true;
+      const po = typeof poleOff === 'function' ? poleOff(s) : poleOff;
+      const px = s.basePos.x + s.right.x * po;
+      const pz = s.basePos.z + s.right.z * po;
+      return !isPoleClearOfOtherTracks(px, pz, item.id);
+    },
+    isSingle
+  );
+  if (oncomingTrack) {
+    buildCatenary(
+      root,
+      oncomingTrack,
+      tex,
+      rng,
+      7.9,
+      lampBulbMat,
+      false,
+      (s) => s.surface === 'canal_bridge',
+      false
+    );
+  }
+  if (rIdx % 5 === 4) await yieldFrame();
+  } // end per-edge roadbed/rail/catenary loop
+
+  const puddleMat = new THREE.MeshStandardMaterial({
+    map: tex.puddle,
+    transparent: true,
+    opacity: 0.72,
+    roughness: 0.06,
+    metalness: 0.42,
+    depthWrite: false,
+  });
+  if (weedMats.length > 0) {
+    const wInst = new THREE.InstancedMesh(weedGeo, weedMat, weedMats.length);
+    for (let i = 0; i < weedMats.length; i++) wInst.setMatrixAt(i, weedMats[i]);
+    root.add(wInst);
+  }
+  if (puddleMats.length > 0) {
+    const pInst = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), puddleMat, puddleMats.length);
+    for (let i = 0; i < puddleMats.length; i++) pInst.setMatrixAt(i, puddleMats[i]);
+    root.add(pInst);
+  }
+  if (bollardMats.length > 0) {
+    const bInst = new THREE.InstancedMesh(
+      new THREE.CylinderGeometry(0.11, 0.14, 0.78, 7),
+      curbMat,
+      bollardMats.length
+    );
+    for (let i = 0; i < bollardMats.length; i++) bInst.setMatrixAt(i, bollardMats[i]);
+    root.add(bInst);
+  }
+  if (binMats.length > 0) {
+    const binInst = new THREE.InstancedMesh(
+      new THREE.CylinderGeometry(0.34, 0.28, 0.86, 9),
+      new THREE.MeshStandardMaterial({ color: '#3b5748', map: tex.rustMetal, roughness: 0.88 }),
+      binMats.length
+    );
+    for (let i = 0; i < binMats.length; i++) binInst.setMatrixAt(i, binMats[i]);
+    root.add(binInst);
+  }
+
+  // 6. All Bridges & Landmarks on the unified 6-route Karnapur city map!
+  onProgress?.(0.5, 'Возводим мосты, вокзал и депо…');
+  await yieldFrame();
+  buildMainBridge(root, tex, extraTextures, waterMeshes, wetRoadMats, lampBulbMat);
+  buildSecondaryBridge(root, -780, 'arch', tex, extraTextures, wetRoadMats, lampBulbMat);
+  buildSecondaryBridge(root, 780, 'cable', tex, extraTextures, wetRoadMats, lampBulbMat);
+  buildMainStation(root, tex, extraTextures, facadeMats);
+  // Drivable 3-stall depots (ДЕПО ЗАПАДНОЕ & ДЕПО СЕВЕРНОЕ) with open portals, animated gates & exit rails!
+  const depotDynRoots: THREE.Object3D[] = [];
+  const depotObstacles: WorldObstacle[] = [];
+  const depotGates: DepotGateVisual[] = [];
+  if (network) {
+    for (const d of network.depots) {
+      depotGates.push(
+        buildDrivableDepot(root, d, tex, rng, extraTextures, lampBulbMat, depotDynRoots, depotObstacles)
+      );
+    }
+  }
+
+  // Route 1: Rajbagh Park green lawn & Route 22: Botanical Garden lawn
+  const parkLawnMat = new THREE.MeshStandardMaterial({ map: tex.grass.map, color: '#6b784c', roughness: 0.96 });
+  for (const [lw, ld, lx, lz] of [
+    [520, 480, -760, -440],
+    [520, 480, 760, 440],
+    [560, 220, -780, -910],
+    [560, 220, -780, 910],
+    [460, 320, 780, -910],
+    [460, 320, 780, 910],
+  ]) {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(lw, ld), parkLawnMat);
+    m.rotation.x = -Math.PI * 0.5;
+    m.position.set(lx, -0.145, lz);
+    m.receiveShadow = true;
+    root.add(m);
+  }
+  buildOuterLandmarks(root, chunks, tex, lampBulbMat, depotObstacles);
+
+  // Sagar Canal iron bridge & NE riverfront Port Docks cranes/containers
+  buildCanalBridge(root, tex, waterMeshes);
+  buildDockCrane(root, 168, -550, Math.PI * 0.5 + 0.15, '#8a3724', tex);
+  buildDockCrane(root, 166, -440, Math.PI * 0.5 - 0.25, '#2d576e', tex);
+  buildDockCrane(root, 170, -330, Math.PI * 0.5 + 0.35, '#9e6224', tex);
+  buildDockCrane(root, 166, -220, Math.PI * 0.5 - 0.15, '#3c5c3e', tex);
+  const contMats = ['#7d2e22', '#265363', '#8c6122', '#3c5c3e', '#5a4538'].map(
+    (c) => new THREE.MeshStandardMaterial({ map: tex.corrugatedTin, color: c, roughness: 0.86 })
+  );
+  for (let i = 0; i < 24; i++) {
+    const cx = 196 + (rng() - 0.5) * 12;
+    const cz = -530 + i * 14.5 + (rng() - 0.5) * 4;
+    const stack = 1 + Math.floor(rng() * 3);
+    for (let st = 0; st < stack; st++) {
+      const box = new THREE.Mesh(
+        new THREE.BoxGeometry(2.5, 2.6, 6.2),
+        contMats[Math.floor(rng() * contMats.length)]
+      );
+      box.position.set(cx, 1.3 + st * 2.62, cz);
+      box.rotation.y = (rng() - 0.5) * 0.22;
+      chunks.addAt(cx, cz, box);
+    }
+  }
+
+  // 6b. Physical junction switches (остряки), sliding chairs & glowing 3D multi-branch lanterns!
+  const switchDynRoots: THREE.Object3D[] = [];
+  const switches = network
+    ? buildNetworkSwitches(root, chunks, network, tex, extraTextures, switchDynRoots)
+    : buildSwitchConnectors(
+        root,
+        chunks,
+        switchLinks,
+        tex,
+        extraTextures,
+        wetRoadMats,
+        switchDynRoots
+      );
+
+  // 7. Build combined track clearance guard across ALL 40 physical network edges & turnouts!
+  const guardPts: { x: number; z: number }[] = [];
+  if (network) {
+    for (const e of network.edgeList) {
+      for (let i = 0; i < e.spline.count; i += 5) {
+        const p = e.spline.samples[i].basePos;
+        guardPts.push({ x: p.x, z: p.z });
+      }
+    }
+  } else {
+    for (const bundle of routeList) {
+      for (let i = 0; i < bundle.mainTrack.count; i += 6) {
+        const p = bundle.mainTrack.samples[i].basePos;
+        guardPts.push({ x: p.x, z: p.z });
+      }
+      if (bundle.oncomingTrack) {
+        for (let i = 0; i < bundle.oncomingTrack.count; i += 6) {
+          const p = bundle.oncomingTrack.samples[i].basePos;
+          guardPts.push({ x: p.x, z: p.z });
+        }
+      }
+    }
+    for (const link of switchLinks) {
+      for (let i = 0; i < link.track.count; i += 5) {
+        const p = link.track.samples[i].basePos;
+        guardPts.push({ x: p.x, z: p.z });
+      }
+    }
+  }
+  const isClear = (x: number, z: number, minDist: number): boolean => {
+    if (network?.isInsideHub(x, z, Math.max(4, minDist * 0.6))) return false;
+    // Keep clear of the western forest-split Y-switch apron & new outer district landmarks
+    if (x > -1210 && x < -1148 && Math.abs(z) < 38) return false;
+    if (Math.hypot(x - -780, z - -920) < 34) return false;
+    if (Math.hypot(x - 1180, z - -940) < 22) return false;
+    if (Math.hypot(x - 1122, z - 896) < 62) return false;
+    const d2 = minDist * minDist;
+    for (let i = 0; i < guardPts.length; i++) {
+      const dx = x - guardPts[i].x;
+      const dz = z - guardPts[i].z;
+      if (dx * dx + dz * dz < d2) return false;
+    }
+    if (Math.abs(x) < MAIN_BRIDGE.riverHalfWidth + 18) return false;
+    if (x > CANAL_BRIDGE.canalStartX - 10 && Math.abs(z - CANAL_BRIDGE.centerZ) < CANAL_BRIDGE.canalHalfWidth + 12) return false;
+    // Keep procedural buildings & trees clear of Вокзал Карнапур & both drivable depot yards / exit tracks
+    if (x > WORLD_LANDMARKS.stationX - 30 && x < WORLD_LANDMARKS.stationX + 36 && Math.abs(z) < 54) return false;
+    if (network?.isInsideDepot(x, z, Math.max(4, minDist * 0.7))) return false;
+    return true;
+  };
+
+  // 7b. Lush Single-Track Pine Forest District for Route 12 ("Озеро Сосновое", pines, birches, passing siding!)
+  onProgress?.(0.6, 'Высаживаем Сосновый лес (маршрут №12)…');
+  await yieldFrame();
+  buildForestDistrict(root, chunks, tex, rng, waterMeshes, isClear);
+
+  // 8. Gritty Karnapur buildings with 3D balconies, awnings, parapets, rooftop Sintex tanks & signs!
+  const roofMat = new THREE.MeshStandardMaterial({ color: '#454038', roughness: 0.94 });
+  const ironMat = new THREE.MeshStandardMaterial({ color: '#2b221b', map: tex.rustMetal, roughness: 0.88, metalness: 0.6 });
+  const tankMat = new THREE.MeshStandardMaterial({ color: '#1b1d1e', roughness: 0.6 });
+  const awningMats = ['#7a2f22', '#265259', '#996a26', '#2e593d', '#4f4a40'].map(
+    (c) => new THREE.MeshStandardMaterial({ color: c, map: tex.corrugatedTin, roughness: 0.9, side: THREE.DoubleSide })
+  );
+
+  const placedBuildings: { x: number; z: number; r: number }[] = [];
+  const canPlaceBldg = (x: number, z: number, w: number, d: number, trackMin: number): boolean => {
+    const r = Math.hypot(w, d) * 0.44;
+    if (!isClear(x, z, trackMin + Math.min(w, d) * 0.45)) return false;
+    for (const b of placedBuildings) {
+      if (Math.hypot(x - b.x, z - b.z) < r + b.r - 1.2) return false;
+    }
+    // Keep clear of Karnapur Station, hub plazas, forest district, dock yard & both depots
+    if (x < -1142) return false;
+    if (x > 1120 && Math.abs(z) < 62) return false;
+    if (network?.isInsideDepot(x, z, 8)) return false;
+    if (x > 130 && x < 230 && z > -630 && z < -140) return false; // NE Port dock crane yard
+    return true;
+  };
+
+  const spawnBuilding = (x: number, z: number, facingAng: number, zone: SurfaceType | string, tight = false) => {
+    const isWarehouse = zone === 'docks';
+    const w = isWarehouse ? 16 + rng() * 14 : (tight ? 8.5 : 10) + rng() * 8.5;
+    const d = isWarehouse ? 14 + rng() * 10 : 10 + rng() * 6.5;
+    const h = isWarehouse
+      ? 7.5 + rng() * 4.5
+      : zone === 'esplanade' || zone === 'colonial'
+        ? 11 + rng() * 9
+        : 8.5 + rng() * 11;
+
+    const g = new THREE.Group();
+    g.position.set(x, -0.15, z);
+    g.rotation.y = facingAng;
+
+    const mat = isWarehouse
+      ? warehouseMat
+      : facadeMats[Math.floor(rng() * facadeMats.length)];
+    const body = new THREE.Mesh(
+      new THREE.BoxGeometry(w, h, d),
+      [mat, mat, roofMat, roofMat, mat, mat]
+    );
+    body.position.y = h * 0.5;
+    body.castShadow = h > 11;
+    body.receiveShadow = true;
+    g.add(body);
+
+    // Protruding crumbling roof parapet ledge
+    const para = new THREE.Mesh(new THREE.BoxGeometry(w + 0.55, 0.72, d + 0.55), roofMat);
+    para.position.y = h + 0.28;
+    g.add(para);
+
+    if (!isWarehouse) {
+      // Iconic Karnapur cantilevered 3D balconies with rusted wrought-iron railings on -Z (street-facing)
+      const floors = Math.max(2, Math.floor(h / 3.4));
+      for (let f = 1; f < floors; f++) {
+        if (rng() < 0.35) continue;
+        const bw = w * (0.45 + rng() * 0.44);
+        const by = f * 3.4 + 0.1;
+        const bx = (rng() - 0.5) * (w - bw) * 0.6;
+        const slab = new THREE.Mesh(new THREE.BoxGeometry(bw, 0.2, 1.35), roofMat);
+        slab.position.set(bx, by, -d * 0.5 - 0.62);
+        g.add(slab);
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(bw, 0.92, 0.08), ironMat);
+        rail.position.set(bx, by + 0.52, -d * 0.5 - 1.24);
+        g.add(rail);
+        // Side balcony returns & outdoor AC condenser unit
+        for (const sx of [-1, 1]) {
+          const sRail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.92, 1.3), ironMat);
+          sRail.position.set(bx + sx * (bw * 0.5 - 0.04), by + 0.52, -d * 0.5 - 0.62);
+          g.add(sRail);
+        }
+        if (rng() < 0.45) {
+          const ac = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.58, 0.36), roofMat);
+          ac.position.set(bx + bw * 0.32, by + 0.52, -d * 0.5 - 0.22);
+          g.add(ac);
+        }
+      }
+
+      // Projecting stepped roof cornice molding for richer silhouette
+      const cornice = new THREE.Mesh(new THREE.BoxGeometry(w + 0.65, 0.38, d + 0.65), roofMat);
+      cornice.position.y = h + 0.14;
+      g.add(cornice);
+
+      // Slanted sagging tin/tarp shopfront awning with slender steel support poles over sidewalk
+      if (rng() < 0.78) {
+        const aw = w * (0.65 + rng() * 0.3);
+        const awn = new THREE.Mesh(
+          new THREE.PlaneGeometry(aw, 2.2),
+          awningMats[Math.floor(rng() * awningMats.length)]
+        );
+        awn.position.set(0, 3.25 + rng() * 0.3, -d * 0.5 - 0.95);
+        awn.rotation.x = -Math.PI * 0.5 + 0.42;
+        g.add(awn);
+        for (const sx of [-1, 1]) {
+          const p = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.045, 2.9, 5), ironMat);
+          p.position.set(sx * (aw * 0.44), 1.45, -d * 0.5 - 1.85);
+          g.add(p);
+        }
+      }
+
+      // Classic black plastic Sintex rooftop water tank & tin stair headhouse!
+      if (rng() < 0.72) {
+        const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.75, 1.35, 10), tankMat);
+        tank.position.set((rng() - 0.5) * (w - 3), h + 1.2, (rng() - 0.5) * (d - 3));
+        g.add(tank);
+      }
+      if (rng() < 0.48) {
+        const shed = new THREE.Mesh(new THREE.BoxGeometry(2.8, 2.3, 3.2), mat);
+        shed.position.set((rng() - 0.5) * (w - 4), h + 1.15, (rng() - 0.5) * (d - 4));
+        g.add(shed);
+      }
+    }
+
+    chunks.addAt(x, z, g);
+    placedBuildings.push({ x, z, r: Math.hypot(w, d) * 0.44 });
+  };
+
+  // Populate buildings along urban routes' track edges (skipping forest route12, cleared against all 6 routes!)
+  onProgress?.(0.68, 'Застраиваем кварталы Карнапура…');
+  for (const bundle of routeList) {
+    const { spec: route, mainTrack } = bundle;
+    if (route.isSingleTrack) continue;
+    for (let s = 0; s < mainTrack.totalLength; s += 19.5) {
+      const smp = mainTrack.sample(s);
+      if (
+        smp.surface === 'bridge' ||
+        smp.surface === 'canal_bridge' ||
+        smp.surface === 'grass' ||
+        smp.zone === 'forest'
+      ) {
+        continue;
+      }
+
+      if (smp.zone !== 'maidan' && smp.zone !== 'promenade' && (smp.surface !== 'viaduct' || Math.abs(smp.basePos.x) > 155)) {
+        const tight = smp.zone === 'college' || smp.zone === 'bazaar';
+        const lat = tight ? 16.5 : 18.8;
+        const bx = smp.basePos.x + smp.right.x * lat;
+        const bz = smp.basePos.z + smp.right.z * lat;
+        const faceAng = Math.atan2(smp.right.x, smp.right.z);
+        if (canPlaceBldg(bx, bz, 14, 12, tight ? 11.4 : 13.0)) {
+          spawnBuilding(bx, bz, faceAng, smp.zone, tight);
+        }
+      }
+
+      if (!route.isDogbone && smp.zone !== 'maidan' && smp.zone !== 'canal') {
+        const lat = -22.2;
+        const bx = smp.basePos.x + smp.right.x * lat;
+        const bz = smp.basePos.z + smp.right.z * lat;
+        const faceAng = Math.atan2(-smp.right.x, -smp.right.z);
+        if (canPlaceBldg(bx, bz, 14, 12, 11.8)) {
+          spawnBuilding(bx, bz, faceAng, smp.zone, false);
+        }
+      }
+    }
+  }
+
+  // 9. Tropical Banyan trees (Rajbagh Park, loops & scattered greenery across the city!)
+  const trunkMat = new THREE.MeshStandardMaterial({ color: '#453527', map: tex.sleeperWood, roughness: 0.94 });
+  const leafMat = new THREE.MeshStandardMaterial({ color: '#39522d', roughness: 0.9 });
+
+  for (const bundle of routeList) {
+    const { spec: route, mainTrack } = bundle;
+    if (route.isSingleTrack) continue;
+    for (let s = 0; s < mainTrack.totalLength; s += 26) {
+      const smp = mainTrack.sample(s);
+      if (smp.surface === 'bridge' || smp.surface === 'viaduct' || smp.surface === 'canal_bridge') continue;
+      if (smp.surface === 'grass' || smp.zone === 'maidan' || smp.zone === 'promenade' || rng() < 0.2) {
+        const isPark = smp.surface === 'grass' || smp.zone === 'maidan' || smp.zone === 'promenade';
+        const lat = isPark ? (rng() < 0.5 ? 8.8 + rng() * 19 : -8.8 - rng() * 19) : 10.6;
+        const tx = smp.basePos.x + smp.right.x * lat;
+        const tz = smp.basePos.z + smp.right.z * lat;
+        if (isClear(tx, tz, isPark ? 7.8 : 8.8)) {
+          const sc = isPark ? 1.05 + rng() * 0.65 : 0.72 + rng() * 0.35;
+          chunks.addAt(tx, tz, buildBanyanTree(tx, tz, sc, rng, trunkMat, leafMat));
+        }
+      }
+    }
+  }
+
+  // Interior scenic parks inside the western & eastern terminal turning loops!
+  {
+    const pondMat = new THREE.MeshStandardMaterial({ map: tex.water, color: '#3a4a38', roughness: 0.18, metalness: 0.35 });
+    const pond = new THREE.Mesh(new THREE.CircleGeometry(19, 24), pondMat);
+    pond.rotation.x = -Math.PI * 0.5;
+    pond.position.set(WORLD_LANDMARKS.westPondX, -0.08, 0);
+    root.add(pond);
+    waterMeshes.push(pond);
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const lx1 = WORLD_LANDMARKS.westPondX + Math.cos(a) * 24;
+      const lz1 = Math.sin(a) * 24;
+      const lx2 = WORLD_LANDMARKS.eastLoopCenterX + Math.cos(a) * 24;
+      const lz2 = Math.sin(a) * 22;
+      if (isClear(lx1, lz1, 9)) chunks.addAt(lx1, lz1, buildBanyanTree(lx1, lz1, 0.85 + rng() * 0.35, rng, trunkMat, leafMat));
+      if (isClear(lx2, lz2, 9)) chunks.addAt(lx2, lz2, buildBanyanTree(lx2, lz2, 0.85 + rng() * 0.35, rng, trunkMat, leafMat));
+    }
+  }
+
+  // 10. Tram Stops across ALL 6 routes (rustic wooden halt platforms on forest route12, urban boarding islands elsewhere!)
+  onProgress?.(0.76, 'Расставляем остановки и светофоры…');
+  await yieldFrame();
+  const stops: StopVisual[] = [];
+  const stopsByRoute = new Map<RouteId, StopVisual[]>();
+  const platMat = new THREE.MeshStandardMaterial({ map: tex.sidewalk, color: '#8f8675', roughness: 0.9 });
+  const timberPlatMat = new THREE.MeshStandardMaterial({ map: tex.sleeperWood, color: '#6b5139', roughness: 0.94 });
+  const stripeYellow = new THREE.MeshStandardMaterial({ color: '#c49b39', roughness: 0.85 });
+  const tinRoofMat = new THREE.MeshStandardMaterial({ map: tex.corrugatedTin, color: '#6b756c', roughness: 0.86, metalness: 0.45 });
+  const mossyRoofMat = new THREE.MeshStandardMaterial({ map: tex.sleeperWood, color: '#425236', roughness: 0.94 });
+
+  const stopsById = new Map<string, StopVisual>();
+  for (const bundle of routeList) {
+    const { spec: route, mainTrack } = bundle;
+    const routeStops: StopVisual[] = [];
+    stopsByRoute.set(route.id, routeStops);
+    for (let i = 0; i < route.stops.length; i++) {
+    const stop = route.stops[i];
+    const stopS = stop.s ?? 0;
+    const existing = stopsById.get(stop.id);
+    if (existing) {
+      // Shared physical stop already built — link directly into this route's stop list!
+      routeStops.push(existing);
+      continue;
+    }
+    const isForestStop = Boolean(stop.isForest);
+    const routeNumsLabel =
+      stop.routeNumbers && stop.routeNumbers.length > 0
+        ? `№${stop.routeNumbers.join(' · ')}`
+        : `№${route.number}`;
+    const smp = mainTrack.sample(stopS);
+    const g = new THREE.Group();
+    g.position.copy(smp.basePos);
+    const m4 = new THREE.Matrix4().makeBasis(smp.right, WORLD_UP, smp.forward.clone().negate());
+    g.quaternion.setFromRotationMatrix(m4);
+
+    // Raised boarding island on +X (weathered timber planks in the pine forest, concrete in the city!)
+    const plat = new THREE.Mesh(
+      new THREE.BoxGeometry(1.55, isForestStop ? 0.22 : 0.24, isForestStop ? 13.5 : 15.5),
+      isForestStop ? timberPlatMat : platMat
+    );
+    plat.position.set(2.22, isForestStop ? 0.11 : 0.12, 0);
+    plat.receiveShadow = true;
+    g.add(plat);
+
+    const edge = new THREE.Mesh(
+      new THREE.BoxGeometry(0.14, 0.25, isForestStop ? 13.5 : 15.5),
+      isForestStop ? mossyRoofMat : stripeYellow
+    );
+    edge.position.set(1.52, 0.125, 0);
+    g.add(edge);
+
+    // Rusted corrugated-tin waiting shelter (kept past x = 2.05 so trams NEVER clip it!)
+    for (const pz of [-2.8, 2.8]) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 2.65, 6), ironMat);
+      post.position.set(2.72, 1.45, pz);
+      g.add(post);
+    }
+    const canopy = new THREE.Mesh(
+      new THREE.BoxGeometry(1.15, 0.1, isForestStop ? 5.2 : 6.4),
+      isForestStop ? mossyRoofMat : tinRoofMat
+    );
+    canopy.position.set(2.58, 2.82, 0);
+    canopy.rotation.z = -0.14;
+    canopy.castShadow = true;
+    g.add(canopy);
+
+    // Wooden waiting bench
+    const bench = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.42, 4.2), trunkMat);
+    bench.position.set(2.56, 0.45, 0);
+    g.add(bench);
+
+    // Enamel/painted wooden stop-name signboard showing ALL routes serving this shared stop!
+    const signTex = makeSignTexture(
+      stop.name,
+      isForestStop ? `ЛЕСНАЯ ПЛАТФОРМА · ${routeNumsLabel}` : `ОСТАНОВКА · ${routeNumsLabel}`,
+      isForestStop ? '#243c24' : '#1c424c',
+      '#f2e6c9',
+      isForestStop ? '#88a862' : '#c99f4d',
+      448,
+      128
+    );
+    extraTextures.push(signTex);
+    const signMat = new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.72, side: THREE.DoubleSide });
+    const signBoard = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 0.9), signMat);
+    signBoard.position.set(2.35, 3.32, 0);
+    signBoard.rotation.y = -Math.PI * 0.5;
+    g.add(signBoard);
+
+    // Vertical stop-post flag at front of platform so driver spots it from far away!
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 3.4, 6), ironMat);
+    pole.position.set(2.65, 1.8, -6.9);
+    g.add(pole);
+    const flagTex = makeSignTexture('Т', routeNumsLabel, '#b88322', '#1a1814', '#1a1814', 128, 128);
+    extraTextures.push(flagTex);
+    const flag = new THREE.Mesh(
+      new THREE.BoxGeometry(0.62, 0.62, 0.08),
+      new THREE.MeshStandardMaterial({ map: flagTex, roughness: 0.7 })
+    );
+    flag.position.set(2.52, 3.35, -6.9);
+    g.add(flag);
+
+    // Discreet glowing ground stop-zone bar along the right rail edge
+    const markerMat = new THREE.MeshBasicMaterial({
+      color: '#f2b84b',
+      transparent: true,
+      opacity: 0.0,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const markerMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 16.0), markerMat);
+    markerMesh.rotation.x = -Math.PI * 0.5;
+    markerMesh.position.set(1.26, 0.06, 0);
+    g.add(markerMesh);
+
+    // Stylized waiting passengers
+    const passengers: THREE.Object3D[] = [];
+    const pCount = isForestStop ? 2 + Math.floor(rng() * 3) : 3 + Math.min(4, Math.floor(stop.busyness * 0.45));
+    for (let k = 0; k < pCount; k++) {
+      const pax = buildPassenger(rng);
+      pax.position.set(1.92 + rng() * 0.42, 0.24, -5.0 + rng() * 10.0);
+      pax.rotation.y = -Math.PI * 0.5 + (rng() - 0.5) * 0.7;
+      g.add(pax);
+      // Allow static waiting passengers to batch cleanly inside their chunk (saves ~350 draw calls!)
+    }
+    markerMesh.userData.noMerge = true;
+    chunks.addAt(smp.basePos.x, smp.basePos.z, g);
+
+    const sv: StopVisual = { id: stop.id, s: stopS, markerMat, markerMesh, passengers };
+    stops.push(sv);
+    routeStops.push(sv);
+    stopsById.set(stop.id, sv);
+  }
+  }
+
+  // 11. Working rusty intersection traffic signals (deduplicated & strictly street intersections — NEVER in parks, forest, promenades or bridges!)
+  const signals: SignalVisual[] = [];
+  const seenSignals = new Set<string>();
+  for (const bundle of routeList) {
+    const { spec: route, mainTrack } = bundle;
+    for (const sig of route.signals) {
+    if (seenSignals.has(sig.id)) continue;
+    seenSignals.add(sig.id);
+    const smp = mainTrack.sample(sig.s ?? 0);
+    if (
+      NO_SIGNAL_ZONES.has(smp.zone) ||
+      smp.surface === 'grass' ||
+      smp.surface === 'bridge' ||
+      smp.surface === 'viaduct' ||
+      smp.surface === 'canal_bridge'
+    ) {
+      continue;
+    }
+    const g = new THREE.Group();
+    g.position.copy(smp.basePos);
+    const m4 = new THREE.Matrix4().makeBasis(smp.right, WORLD_UP, smp.forward.clone().negate());
+    g.quaternion.setFromRotationMatrix(m4);
+
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 4.8, 6), ironMat);
+    post.position.set(7.2, 2.4, 0);
+    g.add(post);
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.09, 0.09), ironMat);
+    arm.position.set(4.5, 4.65, 0);
+    g.add(arm);
+
+    const box = new THREE.Mesh(new THREE.BoxGeometry(0.42, 1.15, 0.34), ironMat);
+    box.position.set(1.95, 4.35, 0);
+    g.add(box);
+
+    const redMat = new THREE.MeshBasicMaterial({ color: '#3a0d0a' });
+    const yellowMat = new THREE.MeshBasicMaterial({ color: '#3b2f0b' });
+    const greenMat = new THREE.MeshBasicMaterial({ color: '#0d3b1b' });
+    const lGeo = new THREE.CircleGeometry(0.13, 10);
+    const addLens = (y: number, mat: THREE.MeshBasicMaterial) => {
+      const l = new THREE.Mesh(lGeo, mat);
+      // Player approaches from +Z looking toward -Z, so lens must face +Z!
+      l.position.set(1.95, y, 0.18);
+      g.add(l);
+    };
+    addLens(4.68, redMat);
+    addLens(4.35, yellowMat);
+    addLens(4.02, greenMat);
+
+    root.add(g);
+    signals.push({ id: sig.id, cycleSec: sig.cycleSec, phaseSec: sig.phaseSec, redMat, yellowMat, greenMat });
+  }
+  }
+
+  // 12. Distant hazy Karnapur skyline silhouettes & industrial chimneys
+  const skyBldgMat = new THREE.MeshStandardMaterial({ color: '#6b675d', roughness: 0.96 });
+  const skyCount = 120;
+  const skyInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), skyBldgMat, skyCount);
+  let si = 0;
+  for (let i = 0; i < skyCount * 3 && si < skyCount; i++) {
+    const ang = rng() * Math.PI * 2;
+    const rad = 540 + rng() * 420;
+    const sx = Math.cos(ang) * rad * 1.15;
+    const sz = Math.sin(ang) * rad * 0.85;
+    if (sx < -570) continue; // keep the western pine forest horizon pristine & natural!
+    if (!isClear(sx, sz, 62)) continue;
+    const w = 18 + rng() * 34;
+    const d = 18 + rng() * 34;
+    const h = 14 + rng() * 44;
+    dummy.position.set(sx, h * 0.5 - 0.5, sz);
+    dummy.rotation.set(0, rng() * Math.PI, 0);
+    dummy.scale.set(w, h, d);
+    dummy.updateMatrix();
+    skyInst.setMatrixAt(si++, dummy.matrix);
+  }
+  skyInst.count = si;
+  root.add(skyInst);
+
+  // 13. Circling Karnapur crows in the hazy sky
+  const crows: Crow[] = [];
+  const crowMat = new THREE.MeshBasicMaterial({ color: '#171717', side: THREE.DoubleSide });
+  for (let i = 0; i < 14; i++) {
+    const cg = new THREE.Group();
+    const lw = new THREE.Mesh(new THREE.PlaneGeometry(0.45, 0.16), crowMat);
+    lw.geometry.translate(-0.22, 0, 0);
+    lw.rotation.x = -Math.PI * 0.5;
+    const rw = new THREE.Mesh(new THREE.PlaneGeometry(0.45, 0.16), crowMat);
+    rw.geometry.translate(0.22, 0, 0);
+    rw.rotation.x = -Math.PI * 0.5;
+    cg.add(lw, rw);
+    root.add(cg);
+    crows.push({
+      mesh: cg,
+      leftWing: lw,
+      rightWing: rw,
+      cx: (rng() - 0.5) * 1100,
+      cz: (rng() - 0.5) * 620,
+      radius: 22 + rng() * 44,
+      height: 22 + rng() * 26,
+      speed: 0.25 + rng() * 0.35,
+      phase: rng() * Math.PI * 2,
+    });
+  }
+
+  // 14. Batch static geometry inside every 160m spatial chunk (slashes world draw calls by ~20×!)
+  const chunkList = Array.from(chunks.chunks.values());
+  onProgress?.(0.84, `Оптимизируем ${chunkList.length} чанков города…`);
+  for (let i = 0; i < chunkList.length; i++) {
+    mergeStaticGroup(chunkList[i].group);
+    chunkList[i].optimized = true;
+    if (i % 6 === 5) {
+      onProgress?.(0.84 + ((i + 1) / Math.max(1, chunkList.length)) * 0.14, 'Объединяем геометрию зданий…');
+      await yieldFrame();
+    }
+  }
+  // Also merge global static landmark/bridge/ground meshes on root (leaving chunks, water, crows & animated switches untouched!)
+  const rootDyn = new Set<THREE.Object3D>([
+    chunks.parent,
+    ...waterMeshes,
+    ...crows.map((c) => c.mesh),
+    ...switchDynRoots,
+    ...depotDynRoots,
+  ]);
+  mergeStaticGroup(root, rootDyn);
+  onProgress?.(1.0, 'Готово к отправлению!');
+
+  // Include key landmark footprints alongside procedural buildings for СВ-04 free-roam collision push
+  const obstacles: WorldObstacle[] = [
+    ...placedBuildings,
+    { x: WORLD_LANDMARKS.stationX, z: -20, r: 16 },
+    { x: WORLD_LANDMARKS.stationX, z: 0, r: 17 },
+    { x: WORLD_LANDMARKS.stationX, z: 20, r: 16 },
+    ...depotObstacles,
+  ];
+
+  return {
+    root,
+    waterMeshes,
+    waterTex: tex.water,
+    facadeMats,
+    lampBulbMat,
+    wetRoadMats,
+    puddleMat,
+    signals,
+    switches,
+    stops,
+    stopsByRoute,
+    crows,
+    obstacles,
+    extraTextures,
+    chunkGrid: chunks,
+    update(tSec, dt, darkness, wetness, activeRouteId, nextStopIdx, distToNextStop, inStopZone, stopServed, cameraPos, playerPos) {
+      // Smoothly swing depot exit gates outward when the player tram approaches or sits inside the hall
+      const gateRef = playerPos ?? cameraPos;
+      for (const dg of depotGates) {
+        const dist = gateRef
+          ? Math.hypot(gateRef.x - dg.gateWorldPos.x, gateRef.z - dg.gateWorldPos.z)
+          : 999;
+        const target = dist < 64 ? 1 : 0;
+        dg.progress = THREE.MathUtils.lerp(dg.progress, target, Math.min(1, dt * (target ? 2.4 : 1.4)));
+        const openAng = dg.progress * 1.82; // ~104° outward
+        dg.leftPivot.rotation.y = openAng;
+        dg.rightPivot.rotation.y = -openAng;
+        dg.lampMat.color.set(dg.progress > 0.82 ? '#45e078' : dg.progress > 0.08 ? '#ffaa22' : '#d43b24');
+      }
+      if (cameraPos) {
+        chunks.updateVisibility(cameraPos.x, cameraPos.z, 640);
+      }
+      // Gentle Karna River / canal current
+      tex.water.offset.y = (tex.water.offset.y + dt * 0.045) % 1;
+      tex.water.offset.x = Math.sin(tSec * 0.25) * 0.02;
+
+      // Building windows & sodium streetlamps glow in dusk/monsoon
+      const winEmit = 0.04 + darkness * 0.95;
+      for (const m of facadeMats) m.emissiveIntensity = winEmit;
+      const lampOn = darkness > 0.28 || wetness > 0.65;
+      lampBulbMat.color.set(lampOn ? '#ffd478' : '#787366');
+
+      // Wet roads & gleaming puddles in monsoon rain
+      const roadRough = THREE.MathUtils.lerp(0.86, 0.34, wetness);
+      for (const m of wetRoadMats) {
+        m.roughness = roadRough;
+        m.metalness = THREE.MathUtils.lerp(0.08, 0.36, wetness);
+      }
+      puddleMat.opacity = THREE.MathUtils.lerp(0.62, 0.92, wetness);
+
+      // Update traffic signals
+      for (const sig of signals) {
+        const asp = getSignalAspect(sig.cycleSec, sig.phaseSec, tSec);
+        sig.redMat.color.set(asp === 'red' ? '#ff3324' : '#320d0a');
+        sig.yellowMat.color.set(asp === 'yellow' ? '#ffcc33' : '#33280a');
+        sig.greenMat.color.set(asp === 'green' ? '#36e068' : '#0b3016');
+      }
+
+      // Update stop zone highlight (only active route's target stop pulses) & gentle passenger sway
+      const activeStops = stopsByRoute.get(activeRouteId) ?? [];
+      for (const st of stops) {
+        st.markerMat.opacity = 0;
+        for (let k = 0; k < st.passengers.length; k++) {
+          const p = st.passengers[k];
+          p.position.y = 0.24 + Math.abs(Math.sin(tSec * 1.4 + k * 1.7 + st.s * 0.1)) * 0.03;
+        }
+      }
+      const targetStop = activeStops[nextStopIdx];
+      if (targetStop && distToNextStop < 115 && distToNextStop > -18) {
+        const pulse = 0.48 + 0.25 * Math.sin(tSec * 4.5);
+        targetStop.markerMat.opacity = pulse;
+        targetStop.markerMat.color.set(stopServed ? '#55d67e' : inStopZone ? '#5ae37a' : '#f5b841');
+      }
+
+      // Animate physical switch blades (остряки) & glowing 2/3-aspect 3D direction lanterns
+      for (const sw of switches) {
+        if (sw.netSwitch) {
+          const ns = sw.netSwitch;
+          const active = ns.branches[ns.selectedIndex] ?? ns.branches[0];
+          ns.bladeAngle = THREE.MathUtils.lerp(ns.bladeAngle, active.bladeAngleRad, Math.min(1, dt * 11));
+          sw.bladeLeft.rotation.y = -ns.bladeAngle;
+          sw.bladeRight.rotation.y = -ns.bladeAngle;
+          if (sw.leftMat) sw.leftMat.color.set(active.turnSide === -1 ? '#ffbe30' : '#262014');
+          sw.straightMat.color.set(active.turnSide === 0 ? '#b8ffd8' : '#1b2b23');
+          if (sw.rightMat) sw.rightMat.color.set(active.turnSide === 1 ? '#ffbe30' : '#262014');
+          if (sw.branchPlates) {
+            for (let bi = 0; bi < sw.branchPlates.length; bi++) {
+              sw.branchPlates[bi].visible = bi === ns.selectedIndex;
+            }
+          }
+        } else if (sw.link) {
+          const target = sw.link.diverging ? 1 : 0;
+          sw.link.bladeProgress = THREE.MathUtils.lerp(sw.link.bladeProgress, target, Math.min(1, dt * 10));
+          const throwAng = sw.link.bladeProgress * sw.link.turnSide * 0.048;
+          sw.bladeLeft.rotation.y = -throwAng;
+          sw.bladeRight.rotation.y = -throwAng;
+          if (sw.link.diverging) {
+            sw.straightMat.color.set('#1f2e26');
+            sw.divertMat.color.set('#ffbb2e');
+          } else {
+            sw.straightMat.color.set('#e6fff2');
+            sw.divertMat.color.set('#332008');
+          }
+        }
+      }
+
+      // Animate circling crows
+      for (const c of crows) {
+        const a = tSec * c.speed + c.phase;
+        c.mesh.position.set(
+          c.cx + Math.cos(a) * c.radius,
+          c.height + Math.sin(tSec * 0.9 + c.phase) * 2.2,
+          c.cz + Math.sin(a) * c.radius
+        );
+        c.mesh.rotation.y = -a;
+        const flap = Math.sin(tSec * 5.8 + c.phase * 3) * 0.45;
+        c.leftWing.rotation.z = flap;
+        c.rightWing.rotation.z = -flap;
+      }
+    },
+    dispose() {
+      for (const t of extraTextures) t.dispose();
+    },
+  };
+}
