@@ -853,6 +853,13 @@ export class TramPhysics {
     const hardRevFrac = spec.isService ? 0.85 : 0.5;
     state.speedMs = THREE.MathUtils.clamp(state.speedMs, -hardMax * hardRevFrac, hardMax);
 
+    // Жёсткий лимит участка (кольцо маршрута 14): плавно сбрасываем скорость к лимиту
+    if (sample.enforceSpeedKmh !== undefined) {
+      const capMs = sample.enforceSpeedKmh / 3.6;
+      const absV = Math.abs(state.speedMs);
+      if (absV > capMs) state.speedMs = Math.sign(state.speedMs) * Math.max(capMs, absV - 2.0 * cdt);
+    }
+
     // Same-track AI tram collision guard (disabled while diverging on open turnout connector)
     if (!this.track.isOpen && sameTrackAiS.length > 0 && state.speedMs > 0) {
       for (const aiS of sameTrackAiS) {

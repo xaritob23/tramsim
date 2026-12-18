@@ -63,6 +63,7 @@ export class TrackSpline {
       bridgeTo?: { track: TrackSpline; s: number };
       forceForest?: boolean;
       classifyRouteId?: RouteId;
+      speedCapKmh?: number;
       precomputed?: {
         samples: TrackSample[];
         totalLength: number;
@@ -341,6 +342,7 @@ export class TrackSpline {
       if (absK > 0.022) speedLimit = Math.min(speedLimit, 18);
       else if (absK > 0.014) speedLimit = Math.min(speedLimit, 24);
       else if (absK > 0.008) speedLimit = Math.min(speedLimit, 30);
+      if (options?.speedCapKmh) speedLimit = Math.min(speedLimit, options.speedCapKmh);
 
       // Track wear defects (subtly reduced on the rigid steel bridge span, extreme on bazaar/docks/college)
       const localWear = cls.wear * wearMult;
@@ -418,6 +420,7 @@ export class TrackSpline {
         surface: cls.surface,
         zone: cls.zone,
         speedLimit,
+        enforceSpeedKmh: options?.speedCapKmh,
         wireY,
         wireDx,
         jointIndex,
@@ -723,6 +726,7 @@ export class TrackSpline {
       surface: a.surface,
       zone: a.zone,
       speedLimit: a.speedLimit,
+      enforceSpeedKmh: a.enforceSpeedKmh,
       wireY: a.wireY,
       wireDx: a.wireDx,
       jointIndex: a.jointIndex,
@@ -744,6 +748,7 @@ export class TrackSpline {
     res.surface = a.surface;
     res.zone = a.zone;
     res.speedLimit = a.speedLimit;
+    res.enforceSpeedKmh = a.enforceSpeedKmh;
     res.wireY = THREE.MathUtils.lerp(a.wireY, b.wireY, t);
     res.wireDx = THREE.MathUtils.lerp(a.wireDx, b.wireDx, t);
     res.jointIndex = a.jointIndex;
@@ -1010,6 +1015,7 @@ export function reverseTrackSpline(src: TrackSpline, route: RouteSpec): TrackSpl
       surface: a.surface,
       zone: a.zone,
       speedLimit: a.speedLimit,
+      enforceSpeedKmh: a.enforceSpeedKmh,
       wireY: a.wireY,
       wireDx: -a.wireDx,
       jointIndex: a.jointIndex,
