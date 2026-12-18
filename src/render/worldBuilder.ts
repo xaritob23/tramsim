@@ -26,6 +26,8 @@ import type { DepotDef, NetworkSwitch, TramNetwork } from '../sim/network';
 import { makeSignTexture, TextureLibrary } from './textures';
 import type { RouteTrackBundle } from './traffic';
 import { ChunkGrid, mergeStaticGroup, yieldFrame } from './meshBatcher';
+import { buildPedestrianFigure, createPedestrianSystem, SidewalkWalkSpan, StaticPedestrianSpot } from './pedestrians';
+import { buildTempleMountainAndShrine } from './templeDistrict';
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -102,6 +104,7 @@ export interface WorldHandles {
   obstacles: WorldObstacle[];
   extraTextures: THREE.Texture[];
   chunkGrid: ChunkGrid;
+  pedestrianCounts: { sidewalk: number; alley: number; pilgrim: number; stop: number };
   update: (
     tSec: number,
     dt: number,
@@ -113,7 +116,8 @@ export interface WorldHandles {
     inStopZone: boolean,
     stopServed: boolean,
     cameraPos?: THREE.Vector3,
-    playerPos?: THREE.Vector3
+    playerPos?: THREE.Vector3,
+    aiTramPts?: { x: number; z: number }[]
   ) => void;
   dispose: () => void;
 }
@@ -535,7 +539,8 @@ function buildCatenary(
   lampBulbMat: THREE.MeshBasicMaterial,
   addCityWires: boolean,
   skipPolesPredicate?: (s: TrackSample, px: number, pz: number) => boolean,
-  isForestWood = false
+  isForestWood = false,
+  noMessenger = false
 ): void {
   const poleMat = isForestWood
     ? new THREE.MeshStandardMaterial({
@@ -628,15 +633,13 @@ function buildCatenary(
   const makeAnchor = (s: number, hasPole: boolean): WireAnchor => {
     const sc = Math.min(s, track.totalLength);
     const sm = track.sample(sc);
-    const wy = sm.wireY;
-    const wx = sm.basePos.x + sm.right.x * sm.wireDx;
-    const wz = sm.basePos.z + sm.right.z * sm.wireDx;
+    const wirePt = track.sampleWire(sc, new THREE.Vector3());
     const mc = msgClearanceAt(sc, sm);
     return {
       s,
       hasPole,
-      wirePt: new THREE.Vector3(wx, wy, wz),
-      msgPt: new THREE.Vector3(wx, wy + mc, wz),
+      wirePt,
+      msgPt: new THREE.Vector3(wirePt.x, wirePt.y + mc, wirePt.z),
       wear: zoneWearFactor(sm),
       curvature: sm.curvature,
       rightX: sm.right.x,
@@ -676,8 +679,10 @@ function buildCatenary(
 
   // 1. Place weathered leaning poles and assemble crooked-yet-sealed cantilevers, repair hardware, steady arms & messenger posts
   const effPoleCount = Math.min(track.poleCount, Math.ceil(track.totalLength / Math.max(1, track.poleSpacing)));
-  for (let p = 0; p < effPoleCount; p++) {
-    const pS = p * track.poleSpacing;
+  const hasPoleAnchors = track.poleAnchorSs && track.poleAnchorSs.length > 0;
+  const poleLoopCount = hasPoleAnchors ? track.poleAnchorSs.length : effPoleCount;
+  for (let p = 0; p < poleLoopCount; p++) {
+    const pS = hasPoleAnchors ? track.poleAnchorSs[p] : p * track.poleSpacing;
     if (pS > track.totalLength - 0.1) break;
     const smp = track.sample(pS);
     const isBridge = smp.surface === 'bridge' || smp.surface === 'canal_bridge';
@@ -722,11 +727,11 @@ function buildCatenary(
       const poleAt = (yAboveBase: number, out: THREE.Vector3) =>
         out.set(0, THREE.MathUtils.clamp(yAboveBase, 0.2, h - 0.05) - h * 0.5, 0).applyMatrix4(poleM4);
 
-      const wx = smp.basePos.x + smp.right.x * smp.wireDx;
-      const wz = smp.basePos.z + smp.right.z * smp.wireDx;
-      const wirePt = new THREE.Vector3(wx, smp.wireY, wz);
+      const wirePt = track.sampleWire(pS, new THREE.Vector3());
+      const wx = wirePt.x;
+      const wz = wirePt.z;
       const msgClear = msgClearanceAt(pS, smp);
-      const msgPt = new THREE.Vector3(wx, smp.wireY + msgClear, wz);
+      const msgPt = new THREE.Vector3(wx, wirePt.y + msgClear, wz);
 
       // Varying cantilever clearance above wire & slightly slipped/crooked collar height on the pole shaft
       const armClear = THREE.MathUtils.clamp(0.24 + rng() * 0.22, 0.22, msgClear - 0.14);
@@ -770,12 +775,14 @@ function buildCatenary(
           pushBeam(_ptA, kneeMid, 0.44, 0.44);
         }
 
-        // Vertical messenger-wire saddle post directly connecting cantilever tube up to the messenger wire (0 mm gap!)
-        pushBeam(armWirePt, msgPt, 0.36, 0.36);
-        // Compact saddle clamp hugging the messenger wire along the track
-        _ptA.copy(msgPt).addScaledVector(smp.forward, -0.09);
-        _ptB.copy(msgPt).addScaledVector(smp.forward, 0.09);
-        pushBeam(_ptA, _ptB, 0.62, 0.62);
+        if (!noMessenger) {
+          // Vertical messenger-wire saddle post directly connecting cantilever tube up to the messenger wire (0 mm gap!)
+          pushBeam(armWirePt, msgPt, 0.36, 0.36);
+          // Compact saddle clamp hugging the messenger wire along the track
+          _ptA.copy(msgPt).addScaledVector(smp.forward, -0.09);
+          _ptB.copy(msgPt).addScaledVector(smp.forward, 0.09);
+          pushBeam(_ptA, _ptB, 0.62, 0.62);
+        }
       }
 
       // Angled steady arm (registration arm) of varying reach straight onto the contact wire (0 mm gap!)
@@ -797,21 +804,7 @@ function buildCatenary(
         sideSign: effOffset >= 0 ? 1 : -1,
       });
 
-      // Short snapped/dangling old wire stub hanging off the OUTSIDE of occasional poles (away from tram clearance!)
-      if (!isForestWood && rng() < 0.22 * wk) {
-        const stubY = 4.9 + rng() * 1.3;
-        poleAt(stubY, _ptA);
-        const stubLen = 0.55 + rng() * 0.85;
-        const driftOut = 0.08 + rng() * 0.22;
-        const driftFwd = (rng() - 0.5) * 0.24;
-        const midX = _ptA.x + smp.right.x * outDir * driftOut * 0.55 + smp.forward.x * driftFwd * 0.4;
-        const midY = _ptA.y - stubLen * 0.52;
-        const midZ = _ptA.z + smp.right.z * outDir * driftOut * 0.55 + smp.forward.z * driftFwd * 0.4;
-        const endX = _ptA.x + smp.right.x * outDir * driftOut + smp.forward.x * driftFwd;
-        const endY = _ptA.y - stubLen;
-        const endZ = _ptA.z + smp.right.z * outDir * driftOut + smp.forward.z * driftFwd;
-        tangledPts.push(_ptA.x, _ptA.y, _ptA.z, midX, midY, midZ, midX, midY, midZ, endX, endY, endZ);
-      }
+      // All pole hardware stays cleanly attached (no floating/dangling snapped wire stubs)
 
       // Warm sodium streetlamp mounted via angled gooseneck bracket + slightly askew metal cobra housing right on the tilted pole!
       if (!isForestWood && smp.surface !== 'grass') {
@@ -875,8 +868,31 @@ function buildCatenary(
     }
   }
 
-  // 2. Subdivide pole-to-pole spans into straight polygonal contact-wire chords
-  if (effPoleCount <= 0) {
+  // 2. Reuse exact canonical straight-chord polygonal vertices from TrackSpline.wireAnchorSs
+  //    (guarantees rendered overhead wire and TrackSpline samples match to sub-millimeter precision!)
+  // Index placed pole anchors by exact s (0.00 mm match between saddle clamp and messenger polyline vertex!)
+  const poleByKey = new Map<number, WireAnchor>();
+  for (const [, pa] of poleAnchorMap) {
+    poleByKey.set(Math.round(pa.s * 100), pa);
+  }
+  const sharedAnchors = track.wireAnchorSs;
+  if (sharedAnchors && sharedAnchors.length >= 2) {
+    for (let k = 0; k < sharedAnchors.length; k++) {
+      const sVal = sharedAnchors[k];
+      if (sVal > track.totalLength - 0.02) break;
+      const existingPole = poleByKey.get(Math.round(sVal * 100));
+      anchors.push(existingPole ?? makeAnchor(sVal, false));
+    }
+    if (track.isOpen) {
+      const endKey = Math.round(track.totalLength * 100);
+      const endAnchor = poleByKey.get(endKey) ?? makeAnchor(track.totalLength, false);
+      if (anchors.length === 0 || track.totalLength - anchors[anchors.length - 1].s > 0.02) {
+        anchors.push(endAnchor);
+      } else {
+        anchors[anchors.length - 1] = endAnchor;
+      }
+    }
+  } else if (effPoleCount <= 0) {
     anchors.push(makeAnchor(0, false));
     anchors.push(makeAnchor(track.totalLength, false));
   } else {
@@ -925,7 +941,7 @@ function buildCatenary(
     }
   }
 
-  if (!isForestWood && spanCount > 0) {
+  if (!isForestWood && !noMessenger && spanCount > 0) {
     for (let i = 0; i < spanCount; i++) {
       const a = anchors[i];
       const b = anchors[(i + 1) % anchors.length];
@@ -947,10 +963,8 @@ function buildCatenary(
         const wy = THREE.MathUtils.lerp(a.wirePt.y, b.wirePt.y, u);
         const my = evalMsgY(u);
         msgPts.push(new THREE.Vector3(hx, my, hz));
-        // Worn dropper wire: ~17% snapped/missing on beat-up spans, ~26% hanging slightly tilted (both ends still sealed!)
+        // Worn dropper wire: keep every dropper connected at both ends (~26% slightly tilted for aged look)
         if (k > 0 && spanLen > 12) {
-          const rDrop = supportHash(a.s + k * 7.3, 17.1) * 0.5 + 0.5;
-          if (rDrop < 0.17 * wk) continue;
           const rTilt = supportHash(a.s + k * 11.9, 19.3);
           const uTop = Math.abs(rTilt) > 0.45 && wk > 0.5 ? THREE.MathUtils.clamp(u + rTilt * 0.026, 0.06, 0.94) : u;
           const tx = THREE.MathUtils.lerp(a.wirePt.x, b.wirePt.x, uTop);
@@ -2387,12 +2401,18 @@ function buildDrivableDepot(
   extraTextures.push(limTex);
   const limPost = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.045, 3.0, 6), steelMat);
   limPost.position.set(4.1, 1.5, -L - 2.2);
+  const limRim = new THREE.Mesh(new THREE.CylinderGeometry(0.428, 0.428, 0.036, 14), steelMat);
+  limRim.rotation.x = Math.PI * 0.5;
+  limRim.position.set(4.1, 3.05, -L - 2.17);
   const limDisc = new THREE.Mesh(
     new THREE.CircleGeometry(0.42, 14),
     new THREE.MeshStandardMaterial({ map: limTex, roughness: 0.7 })
   );
   limDisc.position.set(4.1, 3.05, -L - 2.15);
-  g.add(limPost, limDisc);
+  const limBack = new THREE.Mesh(new THREE.CircleGeometry(0.42, 14), steelMat);
+  limBack.rotation.y = Math.PI;
+  limBack.position.set(4.1, 3.05, -L - 2.19);
+  g.add(limPost, limRim, limDisc, limBack);
 
   // Spare wheelsets & red tool cabinets tucked along the side columns
   for (const [px, pz] of [[-4.9, -8], [-4.9, -30], [4.9, -12], [4.9, -34]] as const) {
@@ -2400,12 +2420,204 @@ function buildDrivableDepot(
     cab.position.set(px, 0.575, pz);
     g.add(cab);
   }
-  // Low brick-and-iron side courtyard fences (front fan completely open!)
-  for (const sx of [-1, 1]) {
-    const fence = new THREE.Mesh(new THREE.BoxGeometry(0.35, 1.8, 34), brickMat);
-    fence.position.set(sx * (hW + 2.0), 0.9, -L - 17);
-    g.add(fence);
+
+  // Full 4-sided brick-and-wrought-iron perimeter fence enclosing hall & front yard (strictly inside isInsideDepot!)
+  // Wide 12.8 m open track gateway at z = -69.0 (x ∈ [-6.4, +6.4]) gives > 4.2 m clearance past every pull-out curve.
+  const fenceX = 21.0;
+  const fenceFrontZ = -69.0;
+  const fenceRearZ = 6.5;
+  const gateHalf = 6.4;
+  const pylonX = gateHalf + 0.48;
+  const fenceGroup = new THREE.Group();
+  fenceGroup.name = `depot_fence_${depot.id}`;
+  const capMat = new THREE.MeshStandardMaterial({ color: '#9c9588', roughness: 0.88 });
+  const fenceStruts = new StrutBatch();
+
+  // Paved service apron around the hall flanks & rear inside the fenced compound
+  const sideApronGeo = new THREE.PlaneGeometry(fenceX * 2 + 0.4, fenceRearZ + L + 0.6);
+  const saUv = sideApronGeo.attributes.uv;
+  for (let ui = 0; ui < saUv.count; ui++) {
+    saUv.setXY(ui, saUv.getX(ui) * ((fenceX * 2 + 0.4) / 6), saUv.getY(ui) * ((fenceRearZ + L + 0.6) / 6));
   }
+  const sideApron = new THREE.Mesh(sideApronGeo, concreteMat);
+  sideApron.rotation.x = -Math.PI * 0.5;
+  sideApron.position.set(0, -0.094, (fenceRearZ - L) * 0.5);
+  sideApron.receiveShadow = true;
+  g.add(sideApron);
+
+  const addFencePost = (px: number, pz: number) => {
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.58, 2.58, 0.58), brickMat);
+    post.position.set(px, 1.29, pz);
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.14, 0.74), capMat);
+    cap.position.set(px, 2.64, pz);
+    fenceGroup.add(post, cap);
+  };
+
+  const addFenceRun = (
+    ax: number,
+    az: number,
+    bx: number,
+    bz: number,
+    bays: number,
+    inwardX: number,
+    inwardZ: number,
+    includeStartPost: boolean,
+    includeEndPost: boolean
+  ) => {
+    const dx = bx - ax;
+    const dz = bz - az;
+    const totalLen = Math.hypot(dx, dz);
+    const alongX = dx / totalLen;
+    const alongZ = dz / totalLen;
+    const isX = Math.abs(alongX) > 0.5;
+
+    for (let bi = 0; bi <= bays; bi++) {
+      if (bi === 0 && !includeStartPost) continue;
+      if (bi === bays && !includeEndPost) continue;
+      const t = bi / bays;
+      addFencePost(ax + dx * t, az + dz * t);
+    }
+
+    const postHalf = 0.29;
+    const bayLen = totalLen / bays;
+    for (let bi = 0; bi < bays; bi++) {
+      const s0 = bi * bayLen + postHalf;
+      const s1 = (bi + 1) * bayLen - postHalf;
+      const span = s1 - s0;
+      if (span <= 0.2) continue;
+      const sm = (s0 + s1) * 0.5;
+      const mx = ax + alongX * sm;
+      const mz = az + alongZ * sm;
+
+      // Lower brick plinth + concrete coping ledge
+      const plinth = new THREE.Mesh(
+        new THREE.BoxGeometry(isX ? span : 0.34, 1.15, isX ? 0.34 : span),
+        brickMat
+      );
+      plinth.position.set(mx, 0.575, mz);
+      const coping = new THREE.Mesh(
+        new THREE.BoxGeometry(isX ? span + 0.04 : 0.44, 0.11, isX ? 0.44 : span + 0.04),
+        capMat
+      );
+      coping.position.set(mx, 1.205, mz);
+      fenceGroup.add(plinth, coping);
+
+      // Upper iron picket grille (horizontal rails + vertical bars)
+      const p0x = ax + alongX * s0;
+      const p0z = az + alongZ * s0;
+      const p1x = ax + alongX * s1;
+      const p1z = az + alongZ * s1;
+      fenceStruts.add(new THREE.Vector3(p0x, 1.42, p0z), new THREE.Vector3(p1x, 1.42, p1z), 0.055);
+      fenceStruts.add(new THREE.Vector3(p0x, 2.34, p0z), new THREE.Vector3(p1x, 2.34, p1z), 0.055);
+      const barCount = Math.max(3, Math.round(span / 0.42));
+      for (let k = 1; k < barCount; k++) {
+        const bs = s0 + (span * k) / barCount;
+        const bxP = ax + alongX * bs;
+        const bzP = az + alongZ * bs;
+        fenceStruts.add(new THREE.Vector3(bxP, 1.25, bzP), new THREE.Vector3(bxP, 2.5, bzP), 0.038);
+      }
+      // Subtle angled security strand along top (inward)
+      const off0x = p0x + inwardX * 0.22;
+      const off0z = p0z + inwardZ * 0.22;
+      const off1x = p1x + inwardX * 0.22;
+      const off1z = p1z + inwardZ * 0.22;
+      fenceStruts.add(new THREE.Vector3(off0x, 2.74, off0z), new THREE.Vector3(off1x, 2.74, off1z), 0.02);
+      fenceStruts.add(new THREE.Vector3(p0x, 2.5, p0z), new THREE.Vector3(off0x, 2.74, off0z), 0.025);
+      fenceStruts.add(new THREE.Vector3(p1x, 2.5, p1z), new THREE.Vector3(off1x, 2.74, off1z), 0.025);
+    }
+  };
+
+  // Left, right & rear perimeter runs
+  addFenceRun(-fenceX, fenceFrontZ, -fenceX, fenceRearZ, 16, 1, 0, true, true);
+  addFenceRun(fenceX, fenceFrontZ, fenceX, fenceRearZ, 16, -1, 0, true, true);
+  addFenceRun(-fenceX, fenceRearZ, fenceX, fenceRearZ, 9, 0, -1, false, false);
+  // Front wings flanking the 12.8 m track entrance (with pedestrian staff wicket gate beside right pylon)
+  addFenceRun(-fenceX, fenceFrontZ, -pylonX, fenceFrontZ, 3, 0, 1, false, false);
+  const wicketPostX = pylonX + 1.95;
+  addFencePost(wicketPostX, fenceFrontZ);
+  addFenceRun(wicketPostX, fenceFrontZ, fenceX, fenceFrontZ, 3, 0, 1, false, false);
+
+  // Staff wicket gate (x ∈ [pylonX + 0.48, wicketPostX - 0.29])
+  const wicketW = wicketPostX - 0.29 - (pylonX + 0.48);
+  const wicketCx = pylonX + 0.48 + wicketW * 0.5;
+  const wicketLower = new THREE.Mesh(new THREE.BoxGeometry(wicketW, 1.25, 0.09), gateMat);
+  wicketLower.position.set(wicketCx, 0.65, fenceFrontZ);
+  fenceGroup.add(wicketLower);
+  fenceStruts.add(
+    new THREE.Vector3(wicketCx - wicketW * 0.5, 0.05, fenceFrontZ),
+    new THREE.Vector3(wicketCx - wicketW * 0.5, 2.35, fenceFrontZ),
+    0.06
+  );
+  fenceStruts.add(
+    new THREE.Vector3(wicketCx + wicketW * 0.5, 0.05, fenceFrontZ),
+    new THREE.Vector3(wicketCx + wicketW * 0.5, 2.35, fenceFrontZ),
+    0.06
+  );
+  fenceStruts.add(
+    new THREE.Vector3(wicketCx - wicketW * 0.5, 2.35, fenceFrontZ),
+    new THREE.Vector3(wicketCx + wicketW * 0.5, 2.35, fenceFrontZ),
+    0.06
+  );
+  for (let k = 1; k <= 3; k++) {
+    const wx = wicketCx - wicketW * 0.5 + (wicketW * k) / 4;
+    fenceStruts.add(new THREE.Vector3(wx, 1.25, fenceFrontZ), new THREE.Vector3(wx, 2.35, fenceFrontZ), 0.036);
+  }
+
+  // Heavy entrance gate pylons with globe lamps, warning plaques, guard bollards & wide-open swung gate leaves
+  const warnTex = makeSignTexture('БЕРЕГИСЬ', 'ТРАМВАЯ', '#c94324', '#fff6dc', '#e6dec8', 160, 96);
+  extraTextures.push(warnTex);
+  const warnMat = new THREE.MeshStandardMaterial({ map: warnTex, roughness: 0.7 });
+  for (const sx of [-1, 1] as const) {
+    const px = sx * pylonX;
+    const pylon = new THREE.Mesh(new THREE.BoxGeometry(0.96, 3.3, 0.96), brickMat);
+    pylon.position.set(px, 1.65, fenceFrontZ);
+    const capLo = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.16, 1.18), capMat);
+    capLo.position.set(px, 3.38, fenceFrontZ);
+    const capHi = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.12, 0.84), capMat);
+    capHi.position.set(px, 3.52, fenceFrontZ);
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, 0.24, 8), steelMat);
+    stem.position.set(px, 3.68, fenceFrontZ);
+    const globe = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), lampBulbMat);
+    globe.position.set(px, 3.92, fenceFrontZ);
+    const plaque = new THREE.Mesh(new THREE.PlaneGeometry(0.76, 0.46), warnMat);
+    plaque.rotation.y = Math.PI;
+    plaque.position.set(px, 2.35, fenceFrontZ - 0.5);
+    const bollard = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 1.05, 8), yellowMat);
+    bollard.position.set(sx * (gateHalf - 0.18), 0.525, fenceFrontZ);
+    fenceGroup.add(pylon, capLo, capHi, stem, globe, plaque, bollard);
+
+    // Steel yard gate leaf swung wide open inward (~16°) beside the front fence wing (100% clear of tracks!)
+    const leafLen = 5.4;
+    const leafPivot = new THREE.Group();
+    leafPivot.position.set(sx * (gateHalf - 0.02), 0, fenceFrontZ + 0.52);
+    leafPivot.rotation.y = sx > 0 ? -0.26 : 0.26;
+    const lCx = sx * leafLen * 0.5;
+    const lPanel = new THREE.Mesh(new THREE.BoxGeometry(leafLen, 1.18, 0.09), gateMat);
+    lPanel.position.set(lCx, 0.68, 0);
+    const lBand = new THREE.Mesh(new THREE.BoxGeometry(leafLen - 0.2, 0.28, 0.12), hazardMat);
+    lBand.position.set(lCx, 0.92, 0);
+    const lStripe = new THREE.Mesh(new THREE.BoxGeometry(leafLen * 0.36, 0.29, 0.13), whiteMat);
+    lStripe.position.set(lCx, 0.92, 0);
+    const lFrameTop = new THREE.Mesh(new THREE.BoxGeometry(leafLen, 0.08, 0.11), steelMat);
+    lFrameTop.position.set(lCx, 2.48, 0);
+    const lFrameMid = new THREE.Mesh(new THREE.BoxGeometry(leafLen, 0.07, 0.11), steelMat);
+    lFrameMid.position.set(lCx, 1.3, 0);
+    const lFrameOut = new THREE.Mesh(new THREE.BoxGeometry(0.1, 2.42, 0.12), steelMat);
+    lFrameOut.position.set(sx * (leafLen - 0.05), 1.31, 0);
+    const lFrameIn = new THREE.Mesh(new THREE.BoxGeometry(0.1, 2.42, 0.12), steelMat);
+    lFrameIn.position.set(sx * 0.05, 1.31, 0);
+    leafPivot.add(lPanel, lBand, lStripe, lFrameTop, lFrameMid, lFrameOut, lFrameIn);
+    for (let k = 1; k <= 10; k++) {
+      const bxL = sx * ((leafLen * k) / 11);
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.036, 1.2, 0.036), steelMat);
+      bar.position.set(bxL, 1.89, 0);
+      leafPivot.add(bar);
+    }
+    fenceGroup.add(leafPivot);
+  }
+
+  fenceGroup.add(fenceStruts.build(steelMat, false));
+  g.add(fenceGroup);
 
   // Uniform real-world brick scale across 42 m hall walls, pilasters, lintels, booth & fences
   applyCarMetricUVs(g, [{ mats: new Set<THREE.Material>([brickMat]), tileU: 3.6, tileV: 2.6 }]);
@@ -2422,17 +2634,54 @@ function buildDrivableDepot(
       const startIdx = Math.max(0, ex.track.samples.findIndex((sm) => sm.s >= ex.forkS - 0.65));
       const sliced = ex.track.samples.slice(startIdx).map((sm) => ({ ...sm, s: sm.s - ex.track.samples[startIdx].s }));
       if (sliced.length >= 2) {
+        const sOff = ex.track.samples[startIdx].s;
+        const subLen = sliced[sliced.length - 1].s;
+        const forkWirePt = depot.exits[0].track.sampleWire(sOff, new THREE.Vector3());
+        const subSs: number[] = [0];
+        const subPts: THREE.Vector3[] = [forkWirePt];
+        for (let k = 0; k < ex.track.wireAnchorSs.length; k++) {
+          const gs = ex.track.wireAnchorSs[k];
+          if (gs > sOff + 0.05 && gs < sOff + subLen - 0.05) {
+            subSs.push(gs - sOff);
+            subPts.push(ex.track.wireAnchorPts[k].clone());
+          }
+        }
+        subSs.push(subLen);
+        subPts.push(ex.track.sampleWire(sOff + subLen, new THREE.Vector3()));
+        const subPoles = ex.track.poleAnchorSs.filter((ps) => ps > sOff + 0.5 && ps < sOff + subLen - 0.5).map((ps) => ps - sOff);
         renderTrack = new TrackSpline([], ROUTE_SPECS[ex.routes[0]], {
           precomputed: {
             samples: sliced,
-            totalLength: sliced[sliced.length - 1].s,
+            totalLength: subLen,
             step: ex.track.step,
             isOpen: true,
+            wireAnchorSs: subSs,
+            wireAnchorPts: subPts,
+            poleAnchorSs: subPoles,
           },
         });
+        // Keep secondary exit's drivable wireAnchor polyline stitched verbatim to primary exit's hall wire at the fork!
+        const p0 = depot.exits[0].track;
+        const mergedSs: number[] = [];
+        const mergedPts: THREE.Vector3[] = [];
+        for (let k = 0; k < p0.wireAnchorSs.length; k++) {
+          if (p0.wireAnchorSs[k] < sOff - 0.05) {
+            mergedSs.push(p0.wireAnchorSs[k]);
+            mergedPts.push(p0.wireAnchorPts[k].clone());
+          }
+        }
+        for (let k = 0; k < subSs.length; k++) {
+          mergedSs.push(sOff + subSs[k]);
+          mergedPts.push(subPts[k].clone());
+        }
+        ex.track.wireAnchorSs.length = 0;
+        ex.track.wireAnchorPts.length = 0;
+        ex.track.wireAnchorSs.push(...mergedSs);
+        ex.track.wireAnchorPts.push(...mergedPts);
       }
     }
     buildAgedRails(root, renderTrack, tex, rng, 1, true);
+    // Depot yard leads use simple single-contact-wire suspension (no disconnected messenger stub at main-line merge!)
     buildCatenary(
       root,
       renderTrack,
@@ -2444,10 +2693,18 @@ function buildDrivableDepot(
       (sm, px, pz) => {
         const globalS = ei === 0 ? sm.s : sm.s + ex.forkS;
         if (globalS < depot.gateS + 8 || globalS > ex.track.totalLength - 10 || (ei > 0 && sm.s < 10)) return true;
+        const cInv = Math.cos(-depot.rotY);
+        const sInv = Math.sin(-depot.rotY);
+        const dpx = px - depot.originX;
+        const dpz = pz - depot.originZ;
+        const plx = dpx * cInv + dpz * sInv;
+        const plz = -dpx * sInv + dpz * cInv;
+        if (Math.abs(plz - fenceFrontZ) < 1.35 && Math.abs(plx) > gateHalf - 0.9) return true;
         if (isPoleClear && !isPoleClear(px, pz, ex.id)) return true;
         return false;
       },
-      false
+      false,
+      true
     );
     // Cast-steel merge frog plate where the depot lead joins the main avenue track
     const mf = ex.mergeFwd.clone().normalize();
@@ -2482,6 +2739,22 @@ function buildDrivableDepot(
   }
   const [rx, rz] = toWorldXZ(0, 3.6);
   depotObstacles.push({ x: rx, z: rz, r: 4.2 });
+  for (let lz = fenceFrontZ; lz <= fenceRearZ; lz += 6.2) {
+    for (const sx of [-1, 1]) {
+      const [fx, fz] = toWorldXZ(sx * fenceX, lz);
+      depotObstacles.push({ x: fx, z: fz, r: 1.25 });
+    }
+  }
+  for (let lx = -fenceX + 5; lx <= fenceX - 5; lx += 6.0) {
+    const [fx, fz] = toWorldXZ(lx, fenceRearZ);
+    depotObstacles.push({ x: fx, z: fz, r: 1.25 });
+  }
+  for (const sx of [-1, 1]) {
+    for (let lx = pylonX + 0.8; lx <= fenceX - 1; lx += 4.8) {
+      const [fx, fz] = toWorldXZ(sx * lx, fenceFrontZ);
+      depotObstacles.push({ x: fx, z: fz, r: 1.25 });
+    }
+  }
 
   const [gx, gz] = toWorldXZ(0, -L);
   return {
@@ -2579,25 +2852,11 @@ let sharedPaxSkin: THREE.MeshStandardMaterial | null = null;
 let sharedPaxCloths: THREE.MeshStandardMaterial[] | null = null;
 
 /** Stylized waiting Karnapur passenger (sari/kurta/shirt) with shared pooled materials for chunk batching */
-function buildPassenger(rng: () => number): THREE.Group {
-  if (!sharedPaxSkin) {
-    sharedPaxSkin = new THREE.MeshStandardMaterial({ color: '#6b452e', roughness: 0.85 });
-    sharedPaxSkin.userData.shared = true;
-    sharedPaxCloths = PAX_OUTFIT_COLORS.map((c) => {
-      const m = new THREE.MeshStandardMaterial({ color: c, roughness: 0.9 });
-      m.userData.shared = true;
-      return m;
-    });
-  }
-  const clothMat = sharedPaxCloths![Math.floor(rng() * sharedPaxCloths!.length)];
-  const g = new THREE.Group();
-  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 1.15, 7), clothMat);
-  body.position.y = 0.68;
-  g.add(body);
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 6), sharedPaxSkin);
-  head.position.y = 1.42;
-  g.add(head);
-  return g;
+function buildPassenger(rng: () => number, kind: 'sidewalk' | 'pilgrim' = 'sidewalk'): THREE.Group {
+  void sharedPaxSkin;
+  void sharedPaxCloths;
+  void PAX_OUTFIT_COLORS;
+  return buildPedestrianFigure(rng, kind);
 }
 
 /** Builds the scenic single-track Pine Forest district for Route 12 ("Озеро Сосновое", pines, birches, passing siding!) */
@@ -4346,20 +4605,27 @@ export async function buildSharedWorldAsync(
   const dummy = new THREE.Object3D();
 
   // Build roadbeds, aged rails, sidewalks, viaduct/embankment walls, clutter & catenary ONCE per physical network edge!
+  const pedestrianSpans: SidewalkWalkSpan[] = [];
+  const pedStaticSpots: StaticPedestrianSpot[] = [];
+
   const trackItems = network
-    ? network.edgeList.map((e) => ({
-        id: e.id,
-        label: e.label,
-        mainTrack: e.spline,
-        oncomingTrack: null as TrackSpline | null,
-        isSingle: e.isSingleTrack,
-        isSpine: e.isSpine,
-        isTurnout: e.isTurnout,
-        isLoop: e.isLoop,
-        isDogbone: e.isSpine,
-        isOpen: true,
-        isRoughLine: e.id === 'cor_ne' || e.id === 'riv_ne_s',
-      }))
+    ? network.edgeList
+        .filter((e) => !e.isSharedReverseTrack)
+        .map((e) => ({
+          id: e.id,
+          label: e.label,
+          mainTrack: e.spline,
+          oncomingTrack: null as TrackSpline | null,
+          isSingle: e.isSingleTrack,
+          isSpine: e.isSpine,
+          isTurnout: e.isTurnout,
+          isLoop: e.isLoop,
+          isTemple: Boolean(e.isTemple),
+          isTempleApproach: Boolean(e.isTempleApproach),
+          isDogbone: e.isSpine,
+          isOpen: true,
+          isRoughLine: e.id === 'cor_ne' || e.id === 'riv_ne_s',
+        }))
     : routeList.map((b) => ({
         id: b.spec.id,
         label: `маршрут №${b.spec.number}`,
@@ -4369,6 +4635,8 @@ export async function buildSharedWorldAsync(
         isSpine: Boolean(b.spec.isDogbone),
         isTurnout: false,
         isLoop: false,
+        isTemple: b.spec.id === 'route14',
+        isTempleApproach: false,
         isDogbone: Boolean(b.spec.isDogbone),
         isOpen: false,
         isRoughLine: b.spec.id === 'route18',
@@ -4388,6 +4656,26 @@ export async function buildSharedWorldAsync(
       polygonOffsetUnits: 2,
     });
     wetRoadMats.push(plazaHubMat);
+    // Paved cobblestone turnout apron where Route 14 (t_temple_entry/exit) splits from & crosses Route 1 (cor_nw)
+    const templeJuncGeo = new THREE.PlaneGeometry(34, 136);
+    const tjUv = templeJuncGeo.attributes.uv;
+    for (let ui = 0; ui < tjUv.count; ui++) {
+      tjUv.setXY(ui, tjUv.getX(ui) * (34 / 6), tjUv.getY(ui) * (136 / 6));
+    }
+    const templeJuncSlab = new THREE.Mesh(templeJuncGeo, plazaHubMat);
+    templeJuncSlab.rotation.x = -Math.PI * 0.5;
+    templeJuncSlab.position.set(-448, -0.078, -1024);
+    templeJuncSlab.receiveShadow = true;
+    root.add(templeJuncSlab);
+    // Cast-steel crossing frog plates at the entry turnout, exit diamond crossing & stem Y-fork
+    const jFrogMat = new THREE.MeshStandardMaterial({ color: '#45433f', roughness: 0.72, metalness: 0.65 });
+    for (const [fx, fz, rot] of [[-437.85, -985.56, 0], [-442.05, -1005.02, 0.38], [-440.0, -1083.5, 0]] as [number, number, number][]) {
+      const fp = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.02, 3.6), jFrogMat);
+      fp.position.set(fx, -0.055, fz);
+      fp.rotation.y = rot;
+      root.add(fp);
+    }
+
     const zebraMat = new THREE.MeshBasicMaterial({ color: '#d8d2c2', transparent: true, opacity: 0.42 });
     for (const h of network.hubs) {
       const sz = h.halfSize * 2 + 2;
@@ -4434,6 +4722,7 @@ export async function buildSharedWorldAsync(
   };
   if (network) {
     for (const e of network.edgeList) {
+      if (e.isSharedReverseTrack) continue;
       const cnt = e.spline.count;
       for (let i = 0; i < cnt; i += 2) {
         const p = e.spline.samples[i].basePos;
@@ -4521,7 +4810,7 @@ export async function buildSharedWorldAsync(
   };
   if (network) {
     for (const e of network.edgeList) {
-      if (e.isTurnout) continue;
+      if (e.isTurnout || e.isSharedReverseTrack || e.isTempleApproach) continue;
       const cnt = e.spline.count;
       const pushIdx = (i: number) => {
         const s = e.spline.samples[i];
@@ -4607,7 +4896,7 @@ export async function buildSharedWorldAsync(
 
   for (let rIdx = 0; rIdx < trackItems.length; rIdx++) {
     const item = trackItems[rIdx];
-    const { mainTrack, oncomingTrack, isSingle, isSpine, isTurnout, isLoop, isOpen, isRoughLine } = item;
+    const { mainTrack, oncomingTrack, isSingle, isSpine, isTurnout, isLoop, isTempleApproach, isOpen, isRoughLine } = item;
     if (rIdx % 5 === 0) {
       onProgress?.(
         0.08 + (rIdx / trackItems.length) * 0.38,
@@ -4616,9 +4905,61 @@ export async function buildSharedWorldAsync(
     }
 
     // Short hub turnout/crossing curves draw ONLY rails + overhead wire (plaza slab sits cleanly beneath!)
-    if (isTurnout) {
+    if (isTurnout || isTempleApproach) {
+      if (isTempleApproach) {
+        // Ballast bed along the full greenbelt approach (z < -955) so t_temple_exit never exposes bare brown dirt
+        const approachBed = buildRibbonGeometry(
+          mainTrack.samples,
+          () => -2.35,
+          () => 2.35,
+          -0.084,
+          1.4,
+          6.0,
+          2,
+          false,
+          (s) => s.basePos.z < -955,
+          false,
+          isOpen
+        );
+        const bedMesh = new THREE.Mesh(approachBed, ballastMat);
+        bedMesh.receiveShadow = true;
+        root.add(bedMesh);
+
+        // Slice away t_temple_entry's identical overlap with cor_nw (z > -982) so rails/sleepers/wires never Z-fight,
+        // and stitch the wire strictly onto cor_nw's exact polygonal contact wire at the turnout!
+        let appTrack = mainTrack;
+        const corNwEdge = item.id === 't_temple_entry' ? network?.edgeList.find((e) => e.id === 'cor_nw') : undefined;
+        if (corNwEdge) {
+          const splitIdx = Math.max(0, mainTrack.samples.findIndex((sm) => sm.basePos.z <= -982));
+          if (splitIdx > 2 && splitIdx < mainTrack.count - 2) {
+            const sOff = mainTrack.samples[splitIdx].s;
+            const sliced = mainTrack.samples.slice(splitIdx).map((sm) => ({ ...sm, s: sm.s - sOff }));
+            const subLen = sliced[sliced.length - 1].s;
+            const splitWirePt = corNwEdge.spline.sampleWire(sOff, new THREE.Vector3());
+            const subSs: number[] = [0];
+            const subPts: THREE.Vector3[] = [splitWirePt.clone()];
+            for (let k = 0; k < mainTrack.wireAnchorSs.length; k++) {
+              const gs = mainTrack.wireAnchorSs[k];
+              if (gs > sOff + 0.05 && gs < sOff + subLen - 0.05) {
+                subSs.push(gs - sOff);
+                subPts.push(mainTrack.wireAnchorPts[k].clone());
+              }
+            }
+            subSs.push(subLen);
+            subPts.push(mainTrack.sampleWire(sOff + subLen, new THREE.Vector3()));
+            appTrack = new TrackSpline([], ROUTE_SPECS.route14, {
+              precomputed: { samples: sliced, totalLength: subLen, step: mainTrack.step, isOpen: true, wireAnchorSs: subSs, wireAnchorPts: subPts },
+            });
+            // t_temple_entry.wireAnchorPts is already synced with cor_nw inside buildSharedTramNetwork()
+          }
+        }
+        buildAgedRails(root, appTrack, tex, rng, 1, true);
+        buildCatenary(root, appTrack, tex, rng, 0, lampBulbMat, false, () => true, false, true);
+        continue;
+      }
+      const turnoutNoMsg = item.id === 't_NW_N_to_NW_E';
       buildAgedRails(root, mainTrack, tex, rng, 1, true);
-      buildCatenary(root, mainTrack, tex, rng, 0, lampBulbMat, false, () => true, false);
+      buildCatenary(root, mainTrack, tex, rng, 0, lampBulbMat, false, () => true, false, turnoutNoMsg);
       continue;
     }
 
@@ -4767,7 +5108,64 @@ export async function buildSharedWorldAsync(
       )
     );
 
+    // Collect contiguous raised-sidewalk walk spans for the instanced pedestrian system
+    const collectSpans = (
+      pred: (s: TrackSample) => boolean,
+      latMinFn: (s: TrackSample) => number,
+      latMaxFn: (s: TrackSample) => number,
+      yOffset: number,
+      kind: 'sidewalk' | 'alley'
+    ) => {
+      let runStart = -1;
+      let runLatMin = 0;
+      let runLatMax = 0;
+      let runCnt = 0;
+      const flush = (endS: number) => {
+        if (runStart >= 0 && endS - runStart >= 14 && runCnt > 0) {
+          const lo = runLatMin / runCnt;
+          const hi = runLatMax / runCnt;
+          if (hi - lo >= 0.65) {
+            const midZone = mainTrack.sample((runStart + endS) * 0.5).zone;
+            const density =
+              midZone === 'bazaar' || midZone === 'esplanade' || midZone === 'station' || midZone === 'college'
+                ? 1.65
+                : midZone === 'docks' || midZone === 'colonial'
+                  ? 1.15
+                  : 0.9;
+            pedestrianSpans.push({ track: mainTrack, sStart: runStart, sEnd: endS, latMin: lo, latMax: hi, yOffset, kind, density });
+          }
+        }
+        runStart = -1;
+        runLatMin = 0;
+        runLatMax = 0;
+        runCnt = 0;
+      };
+      for (let si = 0; si < mainTrack.count; si += 3) {
+        const smp = mainTrack.samples[si];
+        if (pred(smp)) {
+          if (runStart < 0) runStart = smp.s;
+          runLatMin += latMinFn(smp);
+          runLatMax += latMaxFn(smp);
+          runCnt++;
+        } else {
+          flush(si > 0 ? mainTrack.samples[si - 1].s : smp.s);
+        }
+      }
+      if (mainTrack.count > 0) flush(mainTrack.samples[mainTrack.count - 1].s);
+    };
+    collectSpans(hasSidewalkR, () => swInnerR + 0.65, () => swOuterR - 0.65, 0.14, 'sidewalk');
+    if (item.id === 'cor_alley') {
+      collectSpans((s) => notBridge(s) && s.zone === 'alley', () => -2.9, () => 2.9, -0.06, 'alley');
+    }
+
     if (!isSpine) {
+      collectSpans(
+        (s) => hasSidewalkL(s) && swInOuter(s) <= -7.2,
+        (s) => swInOuter(s) + 0.6,
+        () => -6.45,
+        0.14,
+        'sidewalk'
+      );
       const swInY = isSecondaryBranch ? 0.138 : 0.14;
       const swIn = new THREE.Mesh(
         buildRibbonGeometry(mainTrack.samples, swInOuter, -5.8, swInY, 1.4, 5.0, 2, false, hasSidewalkL, true, isOpen),
@@ -4883,6 +5281,7 @@ export async function buildSharedWorldAsync(
           : (rng() < 0.5 ? (rng() < 0.5 ? -0.92 : 0.92) : (rng() - 0.5) * 1.1) + (rng() - 0.5) * 0.2;
       const wx = smp.pos.x + smp.right.x * lat + smp.forward.x * (rng() - 0.5) * 1.4;
       const wz = smp.pos.z + smp.right.z * lat + smp.forward.z * (rng() - 0.5) * 1.4;
+      if (wx > -466 && wx < -430 && wz > -1093 && wz < -955) continue;
       const wy = smp.surface === 'grass' ? smp.pos.y - 0.12 : smp.basePos.y - 0.068;
       const sc = smp.surface === 'grass' ? 0.75 + rng() * 0.95 : 0.35 + rng() * 0.42;
       for (const rot of [rng() * Math.PI, rng() * Math.PI + Math.PI * 0.5]) {
@@ -4960,13 +5359,29 @@ export async function buildSharedWorldAsync(
         limitTexCache.set(smp.speedLimit, st);
         extraTextures.push(st);
       }
-      const signLat = isSingle || smp.surface === 'grass' ? 2.95 : 7.9;
+      const signLat = isSingle || smp.surface === 'grass' ? 3.25 : 7.9;
+      const signX = smp.basePos.x + smp.right.x * signLat;
+      const signZ = smp.basePos.z + smp.right.z * signLat;
+      // Never plant a speed-limit sign inside a neighbouring track/junction (e.g. Route 14 <-> Route 1 turnout!)
+      let signBlocked = isNearAnyStop(signX, signZ, 8.5);
+      if (!signBlocked) {
+        const scx = Math.floor(signX / RAIL_CELL);
+        const scz = Math.floor(signZ / RAIL_CELL);
+        for (let dxC = -1; dxC <= 1 && !signBlocked; dxC++) {
+          for (let dzC = -1; dzC <= 1 && !signBlocked; dzC++) {
+            const bucket = railGrid.get(((scx + dxC + 32768) << 16) | ((scz + dzC + 32768) & 0xffff));
+            if (!bucket) continue;
+            for (let bi = 0; bi < bucket.length; bi++) {
+              const rp = bucket[bi];
+              const d2 = (signX - rp.x) * (signX - rp.x) + (signZ - rp.z) * (signZ - rp.z);
+              if (d2 < 2.65 * 2.65) { signBlocked = true; break; }
+            }
+          }
+        }
+      }
+      if (signBlocked) continue;
       const sg = new THREE.Group();
-      sg.position.set(
-        smp.basePos.x + smp.right.x * signLat,
-        smp.basePos.y,
-        smp.basePos.z + smp.right.z * signLat
-      );
+      sg.position.set(signX, smp.basePos.y, signZ);
       const m4s = new THREE.Matrix4().makeBasis(smp.right, WORLD_UP, smp.forward.clone().negate());
       sg.quaternion.setFromRotationMatrix(m4s);
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.04, 2.8, 6), postMat);
@@ -4977,9 +5392,18 @@ export async function buildSharedWorldAsync(
         lMat = new THREE.MeshStandardMaterial({ map: st, roughness: 0.7 });
         limitMatCache.set(smp.speedLimit, lMat);
       }
-      const disc = new THREE.Mesh(new THREE.CircleGeometry(0.38, 12), lMat);
-      disc.position.set(0, 2.85, 0.05);
+      // Solid thin metal rim + front face + visible back face (printed speed on both faces for single-track lines!)
+      const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.388, 0.388, 0.036, 14), postMat);
+      rim.rotation.x = Math.PI * 0.5;
+      rim.position.set(0, 2.85, 0.032);
+      sg.add(rim);
+      const disc = new THREE.Mesh(new THREE.CircleGeometry(0.38, 14), lMat);
+      disc.position.set(0, 2.85, 0.052);
       sg.add(disc);
+      const backDisc = new THREE.Mesh(new THREE.CircleGeometry(0.38, 14), isSingle ? lMat : postMat);
+      backDisc.rotation.y = Math.PI;
+      backDisc.position.set(0, 2.85, 0.012);
+      sg.add(backDisc);
       chunks.addAt(sg.position.x, sg.position.z, sg);
     }
   }
@@ -5003,6 +5427,7 @@ export async function buildSharedWorldAsync(
     !isSingle && !isLoop,
     (s, px, pz) => {
       if (s.surface === 'bridge' || s.surface === 'canal_bridge' || s.zone === 'alley') return true;
+      if (isSingle && isNearAnyStop(px, pz, 8.2)) return true;
       return !isPoleClearOfOtherTracks(px, pz, item.id);
     },
     isSingle
@@ -5237,6 +5662,7 @@ export async function buildSharedWorldAsync(
     return false;
   };
   const isClear = (x: number, z: number, minDist: number): boolean => {
+    if (z < -1090 - minDist * 0.5 && x < -250 + minDist * 0.5) return false;
     if (isPointBlockedByLandmark(x, z, Math.max(4, minDist * 0.6), 18)) return false;
     if (isNearGuard(x, z, minDist)) return false;
     return true;
@@ -5250,6 +5676,9 @@ export async function buildSharedWorldAsync(
   const highwayVehicles = buildHighwayAndVillageDistrict(root, chunks, tex, rng, waterMeshes, lampBulbMat, facadeMats, extraTextures, isClear);
   buildMarketAlleyDistrict(chunks, tex, rng, network, lampBulbMat, facadeMats, extraTextures);
   buildTurnaroundLoopTerminals(chunks, tex, lampBulbMat, facadeMats, extraTextures);
+  onProgress?.(0.66, 'Возводим горный храм Сурья-Мандир и тенистый лес (маршрут №14)…');
+  await yieldFrame();
+  buildTempleMountainAndShrine(root, chunks, tex, rng, network, lampBulbMat, extraTextures);
 
   // 8. Gritty Karnapur buildings with 3D balconies, awnings, parapets, rooftop Sintex tanks & signs!
   const roofMat = new THREE.MeshStandardMaterial({ color: '#454038', roughness: 0.94 });
@@ -5639,7 +6068,7 @@ export async function buildSharedWorldAsync(
       if (onRiverbank && rng() < 0.34) continue;
       if (!isClear(tx, tz, 9.8)) continue;
       if (overlapsBuilding(tx, tz, 7, 7, 0, 0.5)) continue;
-      groveTrees.push({ x: tx, z: tz, s: (inPark ? 0.95 : 0.82) + rng() * 0.65 });
+      groveTrees.push({ x: tx, z: tz, s: rng() < 0.38 ? 0.44 + rng() * 0.28 : (inPark ? 0.62 : 0.54) + rng() * 0.72 });
     }
   }
 
@@ -5690,7 +6119,7 @@ export async function buildSharedWorldAsync(
         const tx = smp.basePos.x + smp.right.x * lat;
         const tz = smp.basePos.z + smp.right.z * lat;
         if (isClear(tx, tz, 12.2)) {
-          const sc = isPark ? 1.05 + rng() * 0.65 : 0.72 + rng() * 0.35;
+          const sc = isPark ? 0.55 + rng() * 0.98 : 0.48 + rng() * 0.48;
           chunks.addAt(tx, tz, buildBanyanTree(tx, tz, sc, rng, trunkMat, leafMat));
         }
       }
@@ -5711,8 +6140,8 @@ export async function buildSharedWorldAsync(
       const lz1 = Math.sin(a) * 24;
       const lx2 = WORLD_LANDMARKS.eastLoopCenterX + Math.cos(a) * 24;
       const lz2 = Math.sin(a) * 22;
-      if (isClear(lx1, lz1, 9)) chunks.addAt(lx1, lz1, buildBanyanTree(lx1, lz1, 0.85 + rng() * 0.35, rng, trunkMat, leafMat));
-      if (isClear(lx2, lz2, 9)) chunks.addAt(lx2, lz2, buildBanyanTree(lx2, lz2, 0.85 + rng() * 0.35, rng, trunkMat, leafMat));
+      if (isClear(lx1, lz1, 9)) chunks.addAt(lx1, lz1, buildBanyanTree(lx1, lz1, 0.54 + rng() * 0.54, rng, trunkMat, leafMat));
+      if (isClear(lx2, lz2, 9)) chunks.addAt(lx2, lz2, buildBanyanTree(lx2, lz2, 0.54 + rng() * 0.54, rng, trunkMat, leafMat));
     }
   }
 
@@ -5728,6 +6157,7 @@ export async function buildSharedWorldAsync(
   const mossyRoofMat = new THREE.MeshStandardMaterial({ map: tex.sleeperWood, color: '#425236', roughness: 0.94 });
 
   const stopsById = new Map<string, StopVisual>();
+  const placedStopPos: { x: number; z: number; sv: StopVisual }[] = [];
   for (const bundle of routeList) {
     const { spec: route, mainTrack } = bundle;
     const routeStops: StopVisual[] = [];
@@ -5747,7 +6177,18 @@ export async function buildSharedWorldAsync(
         ? `№${stop.routeNumbers.join(' · ')}`
         : `№${route.number}`;
     const smp = mainTrack.sample(stopS);
+    const nearPrev = placedStopPos.find(
+      (p) => Math.hypot(p.x - smp.basePos.x, p.z - smp.basePos.z) < 7.5
+    );
     const g = new THREE.Group();
+    // On Route 14 bidirectional single-track stops, build platforms on BOTH sides of the rail
+    // (one for uphill right-hand doors, one opposite for downhill right-hand doors) joined by timber crosswalk planks!
+    if (nearPrev && stop.id.startsWith('st_tmp_')) {
+      const crossing = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.06, 2.2), timberPlatMat);
+      crossing.position.set(0, -0.02, 0);
+      crossing.receiveShadow = true;
+      g.add(crossing);
+    }
     g.position.copy(smp.basePos);
     const m4 = new THREE.Matrix4().makeBasis(smp.right, WORLD_UP, smp.forward.clone().negate());
     g.quaternion.setFromRotationMatrix(m4);
@@ -5885,7 +6326,7 @@ export async function buildSharedWorldAsync(
     const passengers: THREE.Object3D[] = [];
     const pCount = isForestStop ? 2 + Math.floor(rng() * 3) : 3 + Math.min(4, Math.floor(stop.busyness * 0.45));
     for (let k = 0; k < pCount; k++) {
-      const pax = buildPassenger(rng);
+      const pax = buildPassenger(rng, stop.id === 'st_tmp_summit' ? 'pilgrim' : 'sidewalk');
       const paxX = isStreetRoadStop ? swInner + 0.75 + rng() * 0.85 : 1.92 + rng() * 0.42;
       pax.position.set(paxX, baseY, -4.6 + rng() * 9.2);
       pax.rotation.y = -Math.PI * 0.5 + (rng() - 0.5) * 0.7;
@@ -5899,6 +6340,8 @@ export async function buildSharedWorldAsync(
     stops.push(sv);
     routeStops.push(sv);
     stopsById.set(stop.id, sv);
+    placedStopPos.push({ x: smp.basePos.x, z: smp.basePos.z, sv });
+    void pedStaticSpots;
   }
   }
 
@@ -6032,6 +6475,8 @@ export async function buildSharedWorldAsync(
     ...switchDynRoots,
     ...depotDynRoots,
   ]);
+  const pedestrians = createPedestrianSystem(pedestrianSpans, pedStaticSpots, rng);
+  root.add(pedestrians.root);
   mergeStaticGroup(root, rootDyn);
   onProgress?.(1.0, 'Готово к отправлению!');
 
@@ -6060,7 +6505,9 @@ export async function buildSharedWorldAsync(
     obstacles,
     extraTextures,
     chunkGrid: chunks,
-    update(tSec, dt, darkness, wetness, activeRouteId, nextStopIdx, distToNextStop, inStopZone, stopServed, cameraPos, playerPos) {
+    pedestrianCounts: pedestrians.counts,
+    update(tSec, dt, darkness, wetness, activeRouteId, nextStopIdx, distToNextStop, inStopZone, stopServed, cameraPos, playerPos, aiTramPts) {
+      pedestrians.update(dt, tSec, cameraPos, playerPos, aiTramPts);
       // Smoothly swing depot exit gates outward when the player tram approaches or sits inside the hall
       const gateRef = playerPos ?? cameraPos;
       for (const dg of depotGates) {
@@ -6173,6 +6620,7 @@ export async function buildSharedWorldAsync(
       }
     },
     dispose() {
+      pedestrians.dispose();
       for (const t of extraTextures) t.dispose();
     },
   };

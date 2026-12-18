@@ -2,6 +2,7 @@ import type * as THREE from 'three';
 
 export type TramId =
   | 'tk01'
+  | 'tk01a'
   | 'ts02'
   | 'tk01_sme'
   | 'ao88'
@@ -10,7 +11,7 @@ export type TramId =
   | 'stk002_dirty'
   | 'sv04';
 
-export type RouteId = 'route1' | 'route4' | 'route7' | 'route9' | 'route12' | 'route18' | 'route22' | 'route31';
+export type RouteId = 'route1' | 'route4' | 'route7' | 'route9' | 'route12' | 'route14' | 'route18' | 'route22' | 'route31';
 
 export type WeatherId = 'day' | 'monsoon' | 'sunset' | 'dusk';
 
@@ -55,7 +56,8 @@ export type ZoneType =
   | 'promenade'
   | 'highway'
   | 'village'
-  | 'alley';
+  | 'alley'
+  | 'temple';
 
 export type CollectorType = 'trolley_pole' | 'pantograph' | 'bow';
 
@@ -129,6 +131,16 @@ export interface SignalDef {
   s?: number;
 }
 
+export interface RouteStartPoint {
+  /** 'depot' for depot pull-out, or a terminal stop id on the route */
+  id: string;
+  /** Short label displayed on the start-point selector button */
+  label: string;
+  kind: 'depot' | 'terminus';
+  /** Stop id when kind === 'terminus' */
+  stopId?: string;
+}
+
 export interface RouteSpec {
   id: RouteId;
   number: string;
@@ -142,6 +154,8 @@ export interface RouteSpec {
   isDogbone: boolean;
   /** True for single-track suburban/forest line (no oncoming parallel track, no street traffic) */
   isSingleTrack?: boolean;
+  /** When player selects this route, no AI bot spawns on it */
+  noAiWhenSelected?: boolean;
   /** Base wear multiplier */
   baseWear: number;
   /** Normalized spawn u along player track */
@@ -154,6 +168,8 @@ export interface RouteSpec {
   stops: StopDef[];
   signals: SignalDef[];
   badges: string[];
+  /** Selectable start locations (depot pull-out + route-specific termini) */
+  startPoints: RouteStartPoint[];
   /** Number of AI trams to spawn */
   aiTramCount: number;
   /** Number of right-hand street traffic vehicles */

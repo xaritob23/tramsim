@@ -12,6 +12,7 @@ import {
 } from './tramSalon';
 import { buildStk002, buildStkBogie } from './stk002Builder';
 import { buildTk04 } from './tk04Builder';
+import { buildDriverFigure } from './pedestrians';
 import { evalFoldDoor, evalPlugSlideDoor } from './doorAnim';
 import {
   createDiffusedBeamMaterial,
@@ -476,7 +477,7 @@ function buildTrolleyPole(
   poleShoe.add(wheel, slider, ropeEye);
 
   const tip = new THREE.Object3D();
-  tip.position.set(0, 0.082, 0);
+  tip.position.set(0, 0.078, 0);
   poleShoe.add(tip);
 
   // U-shaped roof stowage hook & spring-loaded retriever drum at reelLocal
@@ -490,10 +491,18 @@ function buildTrolleyPole(
     prong.position.set(sx, 0.16, hookZ);
     pivot.add(prong);
   }
-  const reelDrum = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.09, 12), darkMat);
+  // Steel backing mounting plate flush against rear end apron (eliminates floating drum gap)
+  const reelBracket = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.28, 0.036), darkMat);
+  reelBracket.position.set(rx, ry, rz - 0.052);
+  pivot.add(reelBracket);
+  const reelDrum = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.09, 14), darkMat);
   reelDrum.rotation.x = Math.PI * 0.5;
   reelDrum.position.set(rx, ry, rz);
   pivot.add(reelDrum);
+  const reelCap = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.06, 0.024, 12), brassMat);
+  reelCap.rotation.x = Math.PI * 0.5;
+  reelCap.position.set(rx, ry, rz + 0.048);
+  pivot.add(reelCap);
 
   // Dynamic 10-segment retriever rope updated in-place every frame (0 per-frame allocations!)
   const ropeSegs = 9;
@@ -1458,10 +1467,14 @@ function buildCarBody(
     routeTextures.push(fnTex);
     const fnPlate = new THREE.Mesh(
       new THREE.PlaneGeometry(0.42, 0.2),
-      new THREE.MeshStandardMaterial({ map: fnTex, roughness: 0.7 })
+      new THREE.MeshStandardMaterial({ map: fnTex, roughness: 0.7, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 })
     );
     if (isFront) fnPlate.rotation.y = Math.PI;
-    fnPlate.position.set(0, floorY + 0.56, endZ + dir * 0.02);
+    // On single-headlamp vintage fronts (ТК-01 & СМЕ), the central headlamp sits at (0, floorY+0.44, r=0.21);
+    // mount the fleet-number plate on the open starboard apron face below the belt stripe so it is never occluded.
+    const fnX = isFront && style === 'vintage' ? 0.58 : 0;
+    const fnY = isFront && style === 'vintage' ? floorY + 0.44 : isFront && style === 'artic' ? floorY + 0.46 : floorY + 0.56;
+    fnPlate.position.set(fnX, fnY, dir * (hL - 0.004));
     group.add(fnPlate);
 
     // Wipers, side mirrors, headlight beam cones, and 3D Driver Cab interior on lead front!
@@ -2810,7 +2823,39 @@ export function buildTram(
       -3.3,
       3.3
     );
-    car.collector = buildTrolleyPole(3.57, 1.65, false, [0, -2.53, 3.97], 2.5);
+    car.collector = buildTrolleyPole(3.57, 1.65, false, [0, -2.53, 3.885], 2.5);
+    car.group.add(car.collector.pivot);
+    cars.push(car);
+    root.add(car.group);
+  } else if (spec.id === 'tk01a') {
+    // Single-section modernized ТК-01А: smooth artic roof (no clerestory) & twin headlamps like ТС-02
+    const car = buildCarBody(
+      {
+        length: 11.0,
+        width: 2.34,
+        lowerColor: lv.primary,
+        upperColor: lv.secondary,
+        stripeColor: lv.stripe,
+        roofColor: lv.roof,
+        hasFrontCab: true,
+        hasFrontWall: true,
+        hasRearWall: true,
+        style: 'artic',
+        fleetNum,
+        routeText: routeLabel,
+        routeNum,
+        isPlayer,
+        doorPositionsZ: [-3.4, 3.4],
+        livery: lv,
+      },
+      tex,
+      routeTextures,
+      0,
+      1,
+      -3.3,
+      3.3
+    );
+    car.collector = buildTrolleyPole(3.38, 1.65, false, [0, -2.34, 3.885], 2.5);
     car.group.add(car.collector.pivot);
     cars.push(car);
     root.add(car.group);
@@ -2877,7 +2922,7 @@ export function buildTram(
       2.4
     );
     // Trolley pole mounted over rear section of ТС-02 (hL = 4.45 m), retriever reel on tailboard below fleet plate
-    rear.collector = buildTrolleyPole(3.38, 0.55, false, [0, -2.34, 4.02], 2.45);
+    rear.collector = buildTrolleyPole(3.38, 0.55, false, [0, -2.34, 3.935], 2.45);
     rear.group.add(rear.collector.pivot);
     cars.push(rear);
     root.add(rear.group);
@@ -2995,7 +3040,7 @@ export function buildTram(
       -3.3,
       3.3
     );
-    lead.collector = buildTrolleyPole(3.57, 1.65, false, [0, -2.53, 3.97], 2.5);
+    lead.collector = buildTrolleyPole(3.57, 1.65, false, [0, -2.53, 3.885], 2.5);
     lead.group.add(lead.collector.pivot);
     cars.push(lead);
     root.add(lead.group);
@@ -3031,7 +3076,7 @@ export function buildTram(
       3.3
     );
     // Stowed second trolley pole hooked flat on roof
-    const stowed = buildTrolleyPole(3.57, 1.65, true, [0, -2.53, 3.97], 2.5);
+    const stowed = buildTrolleyPole(3.57, 1.65, true, [0, -2.53, 3.885], 2.5);
     trail.group.add(stowed.pivot);
     cars.push(trail);
     root.add(trail.group);
@@ -3152,6 +3197,13 @@ export function buildTram(
         c.serviceRig.floodSpot?.parent?.remove(c.serviceRig.floodSpot);
         c.serviceRig = undefined;
       }
+      // Seat a visible uniformed KTC driver behind the controller in every AI tram's front cab
+      if (c === cars[0] && c.cabEyeLocal) {
+        const driver = buildDriverFigure();
+        const eye = c.cabEyeLocal ?? new THREE.Vector3(0, 2.18, -4.45);
+        driver.position.set(eye.x, eye.y - 0.56, eye.z);
+        c.group.add(driver);
+      }
       if (c.salon) {
         // Bake 2 visible seated passengers straight into the merged AI carbody
         for (let pi = 0; pi < c.salon.passengers.length; pi++) {
@@ -3234,7 +3286,7 @@ function evalDoorCurve(rawP: number, stagger = 0): number {
   return ease;
 }
 
-export type TrackPoseSource = Pick<TrackSpline, 'sample' | 'wrapS'>;
+export type TrackPoseSource = Pick<TrackSpline, 'sample' | 'wrapS'> & { sampleWire?: TrackSpline['sampleWire'] };
 
 const _freeState = {
   x: 0,
@@ -3638,7 +3690,18 @@ export function updateTramPose(
       const colFrac = Math.abs(bSpanZ) > 0.2
         ? THREE.MathUtils.clamp((col.pivot.position.z - car.rearBogieLocalZ) / bSpanZ, -0.35, 1.35)
         : 0.5;
-      const wireY = THREE.MathUtils.lerp(_bogieWireYs[car.rearBogieIdx], _bogieWireYs[car.frontBogieIdx], colFrac);
+      let wireY = THREE.MathUtils.lerp(_bogieWireYs[car.rearBogieIdx], _bogieWireYs[car.frontBogieIdx], colFrac);
+      if (track !== _freeTrackProxy) {
+        // Sample exact 3D polygonal contact-wire chord at the collector's own arc-length s (0 resampling loss!)
+        const fbOffCol = rig.bogies[car.frontBogieIdx].offsetBehindHead;
+        const pivotSCol = headS - fbOffCol - (col.pivot.position.z - car.frontBogieLocalZ);
+        if (track.sampleWire) {
+          wireY = track.sampleWire(pivotSCol, _wireWorld).y;
+        } else {
+          track.sample(pivotSCol, _tmpPoleSample);
+          wireY = _tmpPoleSample.wireY;
+        }
+      }
       const pivotWorldY = car.group.position.y + col.pivot.position.y;
       const isSingleArm = col.type === 'pantograph' && (col.pantoVariant === 'single_arm' || (!col.pantoLowerB && Boolean(col.pantoLowerA)));
       const stowedDy = isSingleArm ? 0.39 : col.type === 'pantograph' ? 0.40 : col.type === 'bow' ? 0.34 : 0.28;
@@ -3723,7 +3786,9 @@ export function updateTramPose(
         const isFree = track === _freeTrackProxy;
         const armLen = col.armLen;
         const splitFrac = col.poleSplitFrac ?? 0.54;
-        const tipOffY = 0.082;
+        const len1 = armLen * splitFrac;
+        const len2 = armLen - len1;
+        const tipOffY = 0.078;
 
         // World position of the pole elevation hinge pin (accounts for full carbody roll & pitch!)
         _hingeWorld
@@ -3734,50 +3799,92 @@ export function updateTramPose(
         let targetYaw = 0;
         let targetElev = 0.028;
         let targetFlex = 0;
+        let lockedFlex = 0;
         let wireTrackValid = false;
+        _wireFwd.set(0, 0, -1);
 
-        if (!isFree && !dewired && pantoPos > 0.04) {
-          // Exact arc-length coordinate s of pivot along track, then 3-step fixed-point solve for W(wireS) at distance armLen
-          const fbOffset = rig.bogies[car.frontBogieIdx].offsetBehindHead;
-          const pivotS = headS - fbOffset - (col.pivot.position.z - car.frontBogieLocalZ);
-          const estDy = THREE.MathUtils.clamp(wireY - _hingeWorld.y - tipOffY, 0.1, armLen * 0.9);
-          let wireS = pivotS - Math.sqrt(Math.max(0.35, armLen * armLen - estDy * estDy));
-          for (let iter = 0; iter < 3; iter++) {
-            track.sample(wireS, _tmpPoleSample);
-            _wireWorld.set(
+        const evalWireTarget = (sVal: number, out: THREE.Vector3, outTan?: THREE.Vector3) => {
+          if (track.sampleWire) {
+            track.sampleWire(sVal, out, outTan);
+            out.y -= tipOffY;
+          } else {
+            track.sample(sVal, _tmpPoleSample);
+            out.set(
               _tmpPoleSample.basePos.x + _tmpPoleSample.right.x * _tmpPoleSample.wireDx,
               _tmpPoleSample.wireY - tipOffY,
               _tmpPoleSample.basePos.z + _tmpPoleSample.right.z * _tmpPoleSample.wireDx
             );
-            const dist = _hingeWorld.distanceTo(_wireWorld);
-            wireS += (dist - armLen) * 0.92;
+            if (outTan) outTan.copy(_tmpPoleSample.forward).normalize();
           }
-          track.sample(wireS, _tmpPoleSample);
-          _wireWorld.set(
-            _tmpPoleSample.basePos.x + _tmpPoleSample.right.x * _tmpPoleSample.wireDx,
-            _tmpPoleSample.wireY - tipOffY,
-            _tmpPoleSample.basePos.z + _tmpPoleSample.right.z * _tmpPoleSample.wireDx
-          );
-          // Apply dynamic vertical contact bounce onto tracked wire height
+        };
+
+        if (!isFree && !dewired && pantoPos > 0.04) {
+          const pClamped = THREE.MathUtils.clamp(pantoPos, 0, 1.04);
+          const onWire = pClamped >= 0.94;
           const dynBounce = pantoBounceM + aiFlutter;
-          _wireWorld.y += dynBounce * THREE.MathUtils.clamp(pantoPos, 0, 1);
+          // Channel dynamic bounce into lively elastic rod flex while keeping the groove locked on the wire!
+          targetFlex = onWire
+            ? THREE.MathUtils.clamp(0.028 + (ps.elev - 0.36) * 0.04 - dynBounce * 0.75, 0.004, 0.075)
+            : 0.008 * pClamped;
+          const effFlex = ps.initialized ? THREE.MathUtils.lerp(ps.flex, targetFlex, Math.min(1, cdt * 18)) : targetFlex;
+          const effArmLen = Math.hypot(len1 + len2 * Math.cos(effFlex), len2 * Math.sin(effFlex));
+
+          // Exact arc-length coordinate s of pivot, then fixed-point + bisection against exact 3D polygonal chord
+          const fbOffset = rig.bogies[car.frontBogieIdx].offsetBehindHead;
+          const pivotS = headS - fbOffset - (col.pivot.position.z - car.frontBogieLocalZ);
+          const estDy = THREE.MathUtils.clamp(wireY - _hingeWorld.y - tipOffY, 0.05, effArmLen * 0.92);
+          let wireS = pivotS - Math.sqrt(Math.max(0.25, effArmLen * effArmLen - estDy * estDy));
+          for (let iter = 0; iter < 6; iter++) {
+            evalWireTarget(wireS, _wireWorld);
+            const dist = _hingeWorld.distanceTo(_wireWorld);
+            if (Math.abs(dist - effArmLen) < 1e-4) break;
+            wireS += (dist - effArmLen) * 0.9;
+          }
+          // Bracket & bisect for exact sub-millimeter intersection across sharp polygonal wire kinks & tight curves
+          let sNear = Math.min(pivotS - 0.1, wireS + 0.6);
+          let sFar = wireS - 0.6;
+          evalWireTarget(sNear, _wireWorld);
+          let dNear = _hingeWorld.distanceTo(_wireWorld) - effArmLen;
+          evalWireTarget(sFar, _wireWorld);
+          let dFar = _hingeWorld.distanceTo(_wireWorld) - effArmLen;
+          for (let ex = 0; ex < 5 && dNear > 0; ex++) {
+            sNear = Math.min(pivotS, sNear + 0.8);
+            evalWireTarget(sNear, _wireWorld);
+            dNear = _hingeWorld.distanceTo(_wireWorld) - effArmLen;
+          }
+          for (let ex = 0; ex < 5 && dFar < 0; ex++) {
+            sFar -= 0.8;
+            evalWireTarget(sFar, _wireWorld);
+            dFar = _hingeWorld.distanceTo(_wireWorld) - effArmLen;
+          }
+          if (dNear <= 0 && dFar >= 0) {
+            for (let bi = 0; bi < 12; bi++) {
+              const sMid = 0.5 * (sNear + sFar);
+              evalWireTarget(sMid, _wireWorld);
+              const dMid = _hingeWorld.distanceTo(_wireWorld) - effArmLen;
+              if (dMid < 0) sNear = sMid;
+              else sFar = sMid;
+            }
+            wireS = 0.5 * (sNear + sFar);
+          }
+          evalWireTarget(wireS, _wireWorld, _wireFwd);
+          if (!onWire) {
+            _wireWorld.y += dynBounce * pClamped;
+          }
 
           // Express hinge -> wire vector in carbody-local frame
           _qInvCar.copy(car.group.quaternion).invert();
           _toWireLocal.subVectors(_wireWorld, _hingeWorld).applyQuaternion(_qInvCar);
-          const safeZ = Math.max(0.35, _toWireLocal.z);
-          const wireYaw = THREE.MathUtils.clamp(Math.atan2(_toWireLocal.x, safeZ), -0.78, 0.78);
+          const safeZ = Math.max(0.25, _toWireLocal.z);
+          const wireYaw = THREE.MathUtils.clamp(Math.atan2(_toWireLocal.x, safeZ), -0.88, 0.88);
           const horiz = Math.hypot(_toWireLocal.x, safeZ);
-          const wireElev = THREE.MathUtils.clamp(Math.atan2(_toWireLocal.y, horiz), 0.035, 1.05);
+          const wireElev = THREE.MathUtils.clamp(Math.atan2(_toWireLocal.y, horiz), 0.025, 1.12);
 
-          const pClamped = THREE.MathUtils.clamp(pantoPos, 0, 1.04);
-          const onWire = pClamped >= 0.94;
           targetYaw = onWire ? wireYaw : wireYaw * pClamped * pClamped;
           targetElev = onWire ? wireElev : THREE.MathUtils.lerp(0.028, wireElev, pClamped);
-          targetFlex = onWire
-            ? THREE.MathUtils.clamp(0.028 + (wireElev - 0.36) * 0.04 - dynBounce * 0.48, 0.008, 0.068)
-            : 0.008 * pClamped;
           wireTrackValid = onWire;
+          lockedFlex = effFlex;
+          ps.flex = effFlex;
         } else if (dewired) {
           // Dewired: spring throws pole up & sideways toward outside of curve, then retriever catches it
           if (!ps.dewired) {
@@ -3828,11 +3935,13 @@ export function updateTramPose(
           }
           // When captured in the wire groove, keep shoe mechanically seated within realistic flange play (±2.5 cm)
           if (wireTrackValid) {
-            const maxPlay = 0.0055;
-            if (ps.yaw > targetYaw + maxPlay) { ps.yaw = targetYaw + maxPlay; ps.yawVel = tYawVel; }
-            else if (ps.yaw < targetYaw - maxPlay) { ps.yaw = targetYaw - maxPlay; ps.yawVel = tYawVel; }
-            if (ps.elev > targetElev + 0.004) { ps.elev = targetElev + 0.004; ps.elevVel = Math.min(ps.elevVel, tElevVel); }
-            else if (ps.elev < targetElev - 0.008) { ps.elev = targetElev - 0.008; ps.elevVel = Math.max(ps.elevVel, tElevVel); }
+            // Mechanically captured inside the brass harp cheeks: zero lateral/vertical drift off the wire!
+            ps.yaw = targetYaw;
+            ps.yawVel = tYawVel;
+            ps.elev = targetElev;
+            ps.elevVel = tElevVel;
+            ps.flex = lockedFlex;
+            ps.flexVel = 0;
           }
           ps.yaw = THREE.MathUtils.clamp(ps.yaw, -0.88, 0.88);
           ps.elev = THREE.MathUtils.clamp(ps.elev, 0.02, 1.15);
@@ -3842,20 +3951,21 @@ export function updateTramPose(
         ps.lastHingeY = _hingeWorld.y;
         ps.lastHingeZ = _hingeWorld.z;
 
-        // Apply turret yaw + 2-segment compensated elastic bow (tip stays right on the wire!)
+        // Apply turret yaw + exact trigonometric 2-segment bow compensation (tip lands on _wireWorld to 0.00 mm!)
         col.poleTurret.rotation.y = ps.yaw;
-        const lowerRotX = -(ps.elev + ps.flex * (1 - splitFrac));
+        const flexAlpha = Math.atan2(len2 * Math.sin(ps.flex), len1 + len2 * Math.cos(ps.flex));
+        const lowerRotX = -(ps.elev + flexAlpha);
         const upperRotX = ps.flex;
         col.arm.rotation.x = lowerRotX;
         col.poleUpperArm.rotation.x = upperRotX;
 
-        // Orient swiveling contact wheel/shoe horizontal & strictly tangent to the overhead wire!
+        // Orient swiveling contact wheel/shoe horizontal & strictly tangent to the actual 3D wire chord!
         const netElev = -(lowerRotX + upperRotX);
         _qTurret.setFromAxisAngle(_yAxis, ps.yaw);
         _qArm.setFromAxisAngle(_xAxis, -netElev);
         _qParent.copy(car.group.quaternion).multiply(_qTurret).multiply(_qArm);
         if (wireTrackValid) {
-          _wireFwd.set(_tmpPoleSample.forward.x, 0, _tmpPoleSample.forward.z);
+          _wireFwd.y = 0;
           if (_wireFwd.lengthSq() < 1e-6) _wireFwd.set(0, 0, -1);
           else _wireFwd.normalize();
           _wireRight.crossVectors(_wireFwd, WORLD_UP).normalize();
@@ -3869,8 +3979,6 @@ export function updateTramPose(
         }
 
         // Compute pivot-local shoe rope-eye point & update sagging catenary retriever rope in-place
-        const len1 = armLen * splitFrac;
-        const len2 = armLen - len1;
         const e1 = -lowerRotX;
         const e2 = netElev;
         const reachZ = Math.cos(e1) * len1 + Math.cos(e2) * len2;

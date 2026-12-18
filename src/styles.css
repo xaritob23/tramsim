@@ -271,6 +271,48 @@ body {
   border-color: rgba(212, 162, 74, 0.35);
 }
 
+.start-point-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.start-point-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  text-align: left;
+  min-width: 0;
+}
+
+.start-point-btn:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
+.start-point-btn .sp-badge {
+  flex: 0 0 auto;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(212, 162, 74, 0.2);
+  color: #f0d79c;
+  text-transform: uppercase;
+}
+
+.start-point-btn.is-depot .sp-badge {
+  background: rgba(181, 104, 48, 0.34);
+  color: #f7c99b;
+}
+
+.start-point-btn .sp-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .pill-row {
   display: grid;
   grid-template-columns: repeat(4, 1fr);

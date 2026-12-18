@@ -28,6 +28,7 @@ export const NO_SIGNAL_ZONES: ReadonlySet<ZoneType> = new Set<ZoneType>([
   'highway',
   'village',
   'alley',
+  'temple',
 ]);
 
 /** Shared Karna Bridge geometry constants (central east-west river spine, Route 4) */
@@ -68,6 +69,38 @@ export const CANAL_BRIDGE = {
   waterY: -2.4,
   peakY: 2.25,
 };
+
+/** Sacred Surya Mandir mountain summit (Route 14 bidirectional single-track forest line) */
+export const TEMPLE_MOUNTAIN = {
+  summitX: -1240,
+  summitZ: -2042,
+  peakY: 26.5,
+  plateauR: 96,
+  slopeLen: 1020,
+  forkX: -440,
+  forkZ: -1085,
+  entryZ: -1968,
+} as const;
+
+/** Smooth mountain elevation for Route 14 ascent & summit plateau (0 across city/NW/cor_nw/river) */
+export function getTempleElevation(x: number, z: number): number {
+  if (z >= -1080 || x >= -240) return 0;
+  const dx = x - TEMPLE_MOUNTAIN.summitX;
+  const dz = z - TEMPLE_MOUNTAIN.summitZ;
+  const d = Math.hypot(dx, dz);
+  let h = 0;
+  if (d <= TEMPLE_MOUNTAIN.plateauR) {
+    h = TEMPLE_MOUNTAIN.peakY;
+  } else {
+    const t = Math.max(0, Math.min(1, 1 - (d - TEMPLE_MOUNTAIN.plateauR) / TEMPLE_MOUNTAIN.slopeLen));
+    const smooth = t * t * (3 - 2 * t);
+    h = smooth * TEMPLE_MOUNTAIN.peakY;
+  }
+  const fz = Math.max(0, Math.min(1, (-1080 - z) / 110));
+  const fx = Math.max(0, Math.min(1, (-240 - x) / 140));
+  const fade = fz * fz * (3 - 2 * fz) * (fx * fx * (3 - 2 * fx));
+  return h * fade;
+}
 
 /** Grand woodland lake encircled by the expanded single-track forest line (Route 12) */
 export const FOREST_LAKE = {
@@ -288,6 +321,17 @@ export function classifyRoutePoint(
     }
     return { surface: 'asphalt', zone: 'colonial', speedLimit: 26, wear: 1.15 };
   }
+  // Mountain temple single-track line (Route 14): shady forest ascent & summit temple plateau, 0 signals!
+  if (routeId === 'route14') {
+    if (z > -1072) {
+      return { surface: 'cobble', zone: 'colonial', speedLimit: 24, wear: 1.1 };
+    }
+    const dSum = Math.hypot(x - TEMPLE_MOUNTAIN.summitX, z - TEMPLE_MOUNTAIN.summitZ);
+    if (dSum <= 108) {
+      return { surface: 'grass', zone: 'temple', speedLimit: 14, wear: 1.15 };
+    }
+    return { surface: 'grass', zone: 'forest', speedLimit: 28, wear: 1.28 };
+  }
 
   // Suburban route №31 (Шоссе М-4 -> д. Луговая): dedicated grass/ballast right-of-way, zero signals
   if (routeId === 'route31') {
@@ -410,6 +454,11 @@ export const ROUTE_SPECS: Record<RouteId, RouteSpec> = {
     stops: [],
     signals: [],
     badges: ['Мост Карна', 'Депо Западное', '~5.3 км'],
+    startPoints: [
+      { id: 'depot', label: 'Депо Западное', kind: 'depot' },
+      { id: 'st_depot_w', label: 'Ратушное кольцо', kind: 'terminus', stopId: 'st_depot_w' },
+      { id: 'st_station', label: 'Вокзал Карнапур', kind: 'terminus', stopId: 'st_station' },
+    ],
     aiTramCount: 2,
     carCount: 10,
   },
@@ -432,6 +481,11 @@ export const ROUTE_SPECS: Record<RouteId, RouteSpec> = {
     stops: [],
     signals: [],
     badges: ['Узкий переулок', '10 км/ч', '~2.5 км'],
+    startPoints: [
+      { id: 'depot', label: 'Депо Западное', kind: 'depot' },
+      { id: 'st_depot_w', label: 'Ратушное кольцо', kind: 'terminus', stopId: 'st_depot_w' },
+      { id: 'st_al_spice', label: 'Лавка пряностей', kind: 'terminus', stopId: 'st_al_spice' },
+    ],
     aiTramCount: 1,
     carCount: 0,
   },
@@ -455,6 +509,41 @@ export const ROUTE_SPECS: Record<RouteId, RouteSpec> = {
     stops: [],
     signals: [],
     badges: ['Однопутка', 'Лес ~5.2 км', '~8.9 км'],
+    startPoints: [
+      { id: 'depot', label: 'Депо Западное', kind: 'depot' },
+      { id: 'st_hall_w', label: 'Площадь Ратуши', kind: 'terminus', stopId: 'st_hall_w' },
+      { id: 'st_f_lake', label: 'Озеро Сосновое', kind: 'terminus', stopId: 'st_f_lake' },
+      { id: 'st_sw_mkt', label: 'Южный рынок', kind: 'terminus', stopId: 'st_sw_mkt' },
+    ],
+    aiTramCount: 1,
+    carCount: 0,
+  },
+  route14: {
+    id: 'route14',
+    number: '14',
+    name: 'Парк Раджбаг — Храм Сурья-Мандир',
+    shortName: '№14 · Храм на горе',
+    subtitle: 'Тенистый лес · Однопутка ↔ · Индийский храм',
+    difficulty: 'Средняя',
+    description:
+      'Живописный горный маршрут через густой тенистый лес по одной общей колее в обе стороны к вершине горы с индийским храмом Сурья-Мандир и панорамным видом на Карнапур. При выборе маршрута ИИ-трамваи на линию не выходят.',
+    hasBridge: true,
+    isDogbone: false,
+    isSingleTrack: true,
+    noAiWhenSelected: true,
+    baseWear: 1.24,
+    spawnU: 0.02,
+    defaultWeather: 'sunset',
+    controlPoints: [],
+    segments: [],
+    stops: [],
+    signals: [],
+    badges: ['Однопутка ↔', 'Храм на горе', '~9.0 км'],
+    startPoints: [
+      { id: 'depot', label: 'Депо Западное', kind: 'depot' },
+      { id: 'st_depot_w', label: 'Ратушное кольцо', kind: 'terminus', stopId: 'st_depot_w' },
+      { id: 'st_tmp_summit', label: 'Храм Сурья-Мандир', kind: 'terminus', stopId: 'st_tmp_summit' },
+    ],
     aiTramCount: 1,
     carCount: 0,
   },
@@ -477,6 +566,12 @@ export const ROUTE_SPECS: Record<RouteId, RouteSpec> = {
     stops: [],
     signals: [],
     badges: ['Северный мост', 'Парк Раджбаг', '~5.5 км'],
+    startPoints: [
+      { id: 'depot', label: 'Депо Восточное', kind: 'depot' },
+      { id: 'st_station', label: 'Вокзал Карнапур', kind: 'terminus', stopId: 'st_station' },
+      { id: 'st_nw_park', label: 'Аллея Раджбаг', kind: 'terminus', stopId: 'st_nw_park' },
+      { id: 'st_ne_pier', label: 'Грузовые причалы', kind: 'terminus', stopId: 'st_ne_pier' },
+    ],
     aiTramCount: 2,
     carCount: 8,
   },
@@ -499,6 +594,12 @@ export const ROUTE_SPECS: Record<RouteId, RouteSpec> = {
     stops: [],
     signals: [],
     badges: ['Вантовый мост', 'Технопарк', '~7.3 км'],
+    startPoints: [
+      { id: 'depot', label: 'Депо Восточное', kind: 'depot' },
+      { id: 'st_hall_w', label: 'Площадь Ратуши', kind: 'terminus', stopId: 'st_hall_w' },
+      { id: 'st_se_tech', label: 'Технопарк «Восток»', kind: 'terminus', stopId: 'st_se_tech' },
+      { id: 'st_sw_sub', label: 'Южные сады', kind: 'terminus', stopId: 'st_sw_sub' },
+    ],
     aiTramCount: 2,
     carCount: 8,
   },
@@ -521,6 +622,12 @@ export const ROUTE_SPECS: Record<RouteId, RouteSpec> = {
     stops: [],
     signals: [],
     badges: ['Канал + 2 моста', 'Хардкор', '~7.2 км'],
+    startPoints: [
+      { id: 'depot', label: 'Депо Северное', kind: 'depot' },
+      { id: 'st_ne_yard', label: 'Северный терминал', kind: 'terminus', stopId: 'st_ne_yard' },
+      { id: 'st_nw_obs', label: 'Старая обсерватория', kind: 'terminus', stopId: 'st_nw_obs' },
+      { id: 'st_hall_e', label: 'Сквер Ратуши', kind: 'terminus', stopId: 'st_hall_e' },
+    ],
     aiTramCount: 1,
     carCount: 6,
   },
@@ -543,6 +650,11 @@ export const ROUTE_SPECS: Record<RouteId, RouteSpec> = {
     stops: [],
     signals: [],
     badges: ['Шоссе М-4', 'Деревня', '~9.6 км'],
+    startPoints: [
+      { id: 'depot', label: 'Депо Восточное', kind: 'depot' },
+      { id: 'st_station', label: 'Вокзал Карнапур', kind: 'terminus', stopId: 'st_station' },
+      { id: 'st_vil_shop', label: 'д. Луговая', kind: 'terminus', stopId: 'st_vil_shop' },
+    ],
     aiTramCount: 1,
     carCount: 4,
   },
@@ -565,6 +677,12 @@ export const ROUTE_SPECS: Record<RouteId, RouteSpec> = {
     stops: [],
     signals: [],
     badges: ['3 моста', 'Порт и канал', '~7.8 км'],
+    startPoints: [
+      { id: 'depot', label: 'Депо Северное', kind: 'depot' },
+      { id: 'st_ne_yard', label: 'Северный терминал', kind: 'terminus', stopId: 'st_ne_yard' },
+      { id: 'st_sw_mkt', label: 'Южный рынок', kind: 'terminus', stopId: 'st_sw_mkt' },
+      { id: 'st_se_prom', label: 'Восточная набережная', kind: 'terminus', stopId: 'st_se_prom' },
+    ],
     aiTramCount: 1,
     carCount: 6,
   },
@@ -573,6 +691,7 @@ export const ROUTE_SPECS: Record<RouteId, RouteSpec> = {
 export const ROUTE_ORDER: RouteId[] = [
   'route4',
   'route12',
+  'route14',
   'route31',
   'route9',
   'route1',

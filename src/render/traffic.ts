@@ -69,6 +69,10 @@ export interface TrafficSystem {
   getAllAiTramWorldXZ: () => { x: number; z: number; routeId: RouteId }[];
   /** Syncs active AI pool when player changes tram (removes AI service tram if player drives it!) */
   setPlayerTram: (playerTramId: TramId) => void;
+  /** Remove AI bots on noAiWhenSelected routes when player picks them, and restore when switching away */
+  setPlayerRoute: (newPlayerRouteId: RouteId) => void;
+  /** Shifts any AI tram away from the player's chosen terminus spawn point */
+  clearNearWorldPos: (x: number, z: number, minDist?: number) => void;
   dispose: () => void;
 }
 
@@ -691,7 +695,7 @@ export function createSharedTrafficSystem(
   const barges: RiverBarge[] = [];
 
   // Diverse passenger pool; service tram (sv04) is unique — NEVER spawned as AI when the player drives it!
-  const passengerPool: TramId[] = ['tk04', 'stk002', 'stk002_dirty', 'ts02', 'tk01', 'ao88', 'tk01_sme'];
+  const passengerPool: TramId[] = ['tk04', 'stk002', 'stk002_dirty', 'ts02', 'tk01', 'tk01a', 'ao88', 'tk01_sme'];
   const playerIsService = Boolean(TRAM_SPECS[playerTramId].isService);
   const preferredPool: TramId[] = [
     ...passengerPool.filter((id) => id !== playerTramId),
@@ -715,7 +719,9 @@ export function createSharedTrafficSystem(
     const spawnS = mainTrack.wrapS(route.spawnU * mainTrack.totalLength);
 
     // 1. Spawn AI trams well-separated in world space across shared corridors
-    for (let i = 0; i < route.aiTramCount; i++) {
+    // Skip routes marked noAiWhenSelected (e.g. bidirectional mountain single-track №14) when chosen by player!
+    const aiCountForRoute = route.noAiWhenSelected && routeId === initialPlayerRoute ? 0 : route.aiTramCount;
+    for (let i = 0; i < aiCountForRoute; i++) {
       let id: TramId;
       if (!serviceBotSpawned && poolCursor === 5) {
         id = 'sv04';
@@ -1126,11 +1132,93 @@ export function createSharedTrafficSystem(
     }
   };
 
+  const setPlayerRoute = (newPlayerRouteId: RouteId) => {
+    for (let i = aiTrams.length - 1; i >= 0; i--) {
+      const a = aiTrams[i];
+      const b = bundles.get(a.routeId);
+      if (b?.spec.noAiWhenSelected && a.routeId === newPlayerRouteId) {
+        root.remove(a.rig.root);
+        a.rig.dispose();
+        aiTrams.splice(i, 1);
+      }
+    }
+    for (const rid of ROUTE_ORDER) {
+      if (rid === newPlayerRouteId) continue;
+      const b = bundles.get(rid);
+      if (!b || !b.spec.noAiWhenSelected || b.spec.aiTramCount <= 0) continue;
+      if (aiTrams.some((a) => a.routeId === rid)) continue;
+      const route = b.spec;
+      const tramTrack = b.oncomingTrack ?? b.mainTrack;
+      const isSameTrack = b.oncomingTrack === null;
+      const id = preferredPool[poolCursor++ % preferredPool.length];
+      const tSpec = TRAM_SPECS[id];
+      const rig = buildTram(tSpec, tex, route.number, route.shortName.slice(0, 14), false);
+      root.add(rig.root);
+      let startS = tramTrack.wrapS(0.28 * tramTrack.totalLength);
+      for (let attempt = 0; attempt < 24; attempt++) {
+        const p = tramTrack.sample(startS, _tmpSmp).basePos;
+        const px = p.x;
+        const pz = p.z;
+        const clear = aiTrams.every((other) => {
+          const op = other.track.sample(other.s, _tmpSmp).basePos;
+          const dx = op.x - px;
+          const dz = op.z - pz;
+          return dx * dx + dz * dz > 68 * 68;
+        });
+        if (clear) break;
+        startS = tramTrack.wrapS(startS + 95);
+      }
+      const stopSList =
+        isSameTrack && !tSpec.isService
+          ? route.stops.map((st) => tramTrack.wrapS((st.s ?? 0) + tSpec.lengthM * 0.36))
+          : [];
+      let initLastStop = -1;
+      for (let si = 0; si < stopSList.length; si++) {
+        if (Math.abs(tramTrack.signedDist(startS, stopSList[si])) < 14) {
+          initLastStop = si;
+          break;
+        }
+      }
+      aiTrams.push({
+        tramId: id,
+        routeId: rid,
+        rig,
+        track: tramTrack,
+        isSameTrack,
+        s: startS,
+        baseSpeed: route.isSingleTrack ? 4.8 : 5.4,
+        speed: 4.2,
+        passengerRatio: 0.4,
+        stopSList,
+        lastStopIdx: initLastStop,
+        dwellTimer: 0,
+        doorProgress: 0,
+        doorClosing: Array.from({ length: tSpec.doorCount }, () => false),
+      });
+    }
+  };
+
   return {
     root,
     aiTrams,
     update,
     setPlayerTram,
+    setPlayerRoute,
+    clearNearWorldPos: (x: number, z: number, minDist = 52) => {
+      const minD2 = minDist * minDist;
+      for (const a of aiTrams) {
+        const len = a.track.totalLength;
+        for (let tries = 0; tries < 8; tries++) {
+          const p = a.track.sample(a.s, _tmpSmp).basePos;
+          const dx = p.x - x;
+          const dz = p.z - z;
+          if (dx * dx + dz * dz >= minD2) break;
+          a.s = a.track.wrapS(a.s + Math.min(180, len * 0.14));
+          a.dwellTimer = 0;
+          a.doorProgress = 0;
+        }
+      }
+    },
     getSameTrackAiS: (routeId: RouteId) =>
       aiTrams.filter((a) => a.routeId === routeId && a.isSameTrack).map((a) => a.s),
     getAllAiTramWorldXZ: () =>
