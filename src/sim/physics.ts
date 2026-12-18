@@ -427,8 +427,13 @@ export class TramPhysics {
     state.alertCooldown = force ? 0.6 : 1.8;
   }
 
+  /** СВ-04 (служебный вагон) может открывать и закрывать двери на ходу; пассажирские — только у остановки. */
+  private canOpenDoorsOnMove(state: PlayerSimState): boolean {
+    return state.tramId === 'sv04';
+  }
+
   public toggleDoors(state: PlayerSimState): boolean {
-    if (Math.abs(state.speedMs) > 0.55) {
+    if (Math.abs(state.speedMs) > 0.55 && !this.canOpenDoorsOnMove(state)) {
       this.setAlert(state, 'Остановите трамвай, чтобы открыть двери', 'warn', 2.0, true);
       return false;
     }
@@ -459,7 +464,7 @@ export class TramPhysics {
   /** Toggle one individual doorway (0-based index, front to rear) */
   public toggleDoor(state: PlayerSimState, index: number): boolean {
     if (index < 0 || index >= state.doorTargets.length) return false;
-    if (Math.abs(state.speedMs) > 0.55) {
+    if (Math.abs(state.speedMs) > 0.55 && !this.canOpenDoorsOnMove(state)) {
       this.setAlert(state, 'Остановите трамвай, чтобы открыть дверь', 'warn', 2.0, true);
       return false;
     }

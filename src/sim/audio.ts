@@ -36,6 +36,7 @@ export class TramAudio {
   private cityGain: GainNode | null = null;
 
   private profile: SoundProfile = 'vintage';
+  private hornSend: GainNode | null = null;
 
   public isMuted(): boolean {
     return this.muted;
@@ -402,55 +403,209 @@ export class TramAudio {
     triggerHit(now + axleDelay, intensity * 0.82, jitter * 1.09);
   }
 
-  /** Classic metallic brass Karnapur tram gong, or gritty dual-tone air-horn on СВ-04 */
+  /** Lazily builds a short synthetic room reverb shared by the tram bell and tifon. */
+  private ensureHornReverb(): GainNode | null {
+    if (!this.ctx || !this.master) return null;
+    if (this.hornSend) return this.hornSend;
+    const ctx = this.ctx;
+    const len = Math.floor(ctx.sampleRate * 1.5);
+    const ir = ctx.createBuffer(2, len, ctx.sampleRate);
+    for (let c = 0; c < 2; c++) {
+      const d = ir.getChannelData(c);
+      for (let i = 0; i < len; i++) {
+        const t = i / len;
+        d[i] = (Math.random() * 2 - 1) * Math.pow(1 - t, 3.4);
+      }
+    }
+    const conv = ctx.createConvolver();
+    conv.buffer = ir;
+    const send = ctx.createGain();
+    send.gain.value = 1;
+    const wet = ctx.createGain();
+    wet.gain.value = 0.2;
+    send.connect(conv);
+    conv.connect(wet);
+    wet.connect(this.master);
+    this.hornSend = send;
+    return send;
+  }
+
+  /**
+   * Passenger-tram bell: cast-bronze gong with inharmonic partials, paired detuned
+   * oscillators for natural shimmer, a sharp hammer transient and a soft room tail.
+   * On СВ-04 this delegates to the pneumatic tifon.
+   */
   public playBell(): void {
     this.unlock();
     if (!this.ctx || !this.master || this.muted) return;
     const now = this.ctx.currentTime;
 
     if (this.profile === 'service') {
-      const filt = this.ctx.createBiquadFilter();
-      filt.type = 'lowpass';
-      filt.frequency.value = 920;
-      const g = this.ctx.createGain();
-      g.gain.setValueAtTime(0.001, now);
-      g.gain.linearRampToValueAtTime(0.22, now + 0.045);
-      g.gain.setValueAtTime(0.2, now + 0.36);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.56);
-      filt.connect(g);
-      g.connect(this.master);
-      for (const freq of [233, 293.6]) {
-        const osc = this.ctx.createOscillator();
-        osc.type = 'sawtooth';
-        osc.frequency.setValueAtTime(freq, now);
-        osc.frequency.linearRampToValueAtTime(freq * 0.97, now + 0.54);
-        osc.connect(filt);
-        osc.start(now);
-        osc.stop(now + 0.58);
-      }
+      this.playTifon(now);
       return;
     }
 
-    const partials = [980, 1945, 2910, 4120];
-    const weights = [0.22, 0.12, 0.06, 0.03];
+    const ctx = this.ctx;
+    const master = this.master;
+    const verb = this.ensureHornReverb();
+    const f0 = 1160 * (0.995 + Math.random() * 0.01);
+    // [ratio to fundamental, relative amplitude, decay seconds] — bronze bell modes
+    const modes: Array<[number, number, number]> = [
+      [0.5, 0.3, 1.9],
+      [1.0, 1.0, 1.35],
+      [1.19, 0.5, 1.0],
+      [1.56, 0.55, 0.8],
+      [2.0, 0.28, 0.55],
+      [2.76, 0.34, 0.38],
+      [3.76, 0.18, 0.24],
+      [5.4, 0.1, 0.15],
+    ];
 
-    const strike = (t: number, mult: number) => {
+    const strike = (t: number, vel: number) => {
       if (!this.ctx || !this.master) return;
-      for (let i = 0; i < partials.length; i++) {
-        const osc = this.ctx.createOscillator();
+      // Hammer transient: short bright click
+      const nSrc = this.ctx.createBufferSource();
+      nSrc.buffer = this.noiseBuffer;
+      const nBp = this.ctx.createBiquadFilter();
+      nBp.type = 'bandpass';
+      nBp.frequency.value = 4800;
+      nBp.Q.value = 1.4;
+      const nG = this.ctx.createGain();
+      nG.gain.setValueAtTime(0.06 * vel, t);
+      nG.gain.exponentialRampToValueAtTime(0.0008, t + 0.02);
+      nSrc.connect(nBp);
+      nBp.connect(nG);
+      nG.connect(master);
+      nSrc.start(t);
+      nSrc.stop(t + 0.03);
+
+      for (const [ratio, amp, decay] of modes) {
+        const freq = f0 * ratio;
+        if (freq > 9000) continue;
         const g = this.ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(partials[i] * (0.99 + Math.random() * 0.02), t);
-        g.gain.setValueAtTime(weights[i] * mult, t);
-        g.gain.exponentialRampToValueAtTime(0.0008, t + (0.68 - i * 0.12));
-        osc.connect(g);
-        g.connect(this.master);
-        osc.start(t);
-        osc.stop(t + 0.72);
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.exponentialRampToValueAtTime(0.075 * amp * vel, t + 0.003);
+        g.gain.exponentialRampToValueAtTime(0.0008, t + decay);
+        g.connect(master);
+        if (verb) {
+          const sendG = this.ctx.createGain();
+          sendG.gain.value = 0.55;
+          g.connect(sendG);
+          sendG.connect(verb);
+        }
+        // Two slightly detuned voices -> slow beating shimmer typical of bronze
+        for (const cents of [-6, 5]) {
+          const osc = this.ctx.createOscillator();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, t);
+          osc.detune.value = cents;
+          const half = this.ctx.createGain();
+          half.gain.value = 0.5;
+          osc.connect(half);
+          half.connect(g);
+          osc.start(t);
+          osc.stop(t + decay + 0.05);
+        }
       }
     };
     strike(now, 1.0);
-    strike(now + 0.19, 0.85);
+    strike(now + 0.21, 0.78);
+  }
+
+  /**
+   * СВ-04 tifon: pneumatic two-tone air horn. Detuned sawtooth stacks run through
+   * a soft-clip waveshaper and a throat formant, with vibrato, breath noise and a
+   * pressure swell at the attack.
+   */
+  private playTifon(now: number): void {
+    if (!this.ctx || !this.master || !this.noiseBuffer) return;
+    const ctx = this.ctx;
+    const dur = 1.0;
+
+    const shaper = ctx.createWaveShaper();
+    const n = 1024;
+    const curve = new Float32Array(n);
+    const drive = 2.4;
+    for (let i = 0; i < n; i++) {
+      const x = (i / (n - 1)) * 2 - 1;
+      curve[i] = Math.tanh(x * drive) / Math.tanh(drive);
+    }
+    shaper.curve = curve;
+    shaper.oversample = '4x';
+
+    const formant = ctx.createBiquadFilter();
+    formant.type = 'bandpass';
+    formant.frequency.value = 1350;
+    formant.Q.value = 0.85;
+    const body = ctx.createBiquadFilter();
+    body.type = 'lowpass';
+    body.frequency.value = 4200;
+    body.Q.value = 0.4;
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.exponentialRampToValueAtTime(0.2, now + 0.07);
+    env.gain.setValueAtTime(0.2, now + dur * 0.7);
+    env.gain.linearRampToValueAtTime(0.16, now + dur);
+    env.gain.exponentialRampToValueAtTime(0.0008, now + dur + 0.28);
+
+    shaper.connect(formant);
+    formant.connect(body);
+    body.connect(env);
+    env.connect(this.master);
+    const verb = this.ensureHornReverb();
+    if (verb) {
+      const sendG = ctx.createGain();
+      sendG.gain.value = 0.35;
+      env.connect(sendG);
+      sendG.connect(verb);
+    }
+
+    // Vibrato from a slow LFO modulating every oscillator's pitch
+    const lfo = ctx.createOscillator();
+    lfo.frequency.value = 5.8;
+    const lfoDepth = ctx.createGain();
+    lfoDepth.gain.setValueAtTime(0, now);
+    lfoDepth.gain.linearRampToValueAtTime(3.4, now + 0.25);
+    lfo.connect(lfoDepth);
+    lfo.start(now);
+    lfo.stop(now + dur + 0.35);
+
+    // Two-tone chord (minor third) — each tone is a detuned triple of sawtooths
+    for (const [freq, level] of [[311.1, 0.5], [370.0, 0.42]] as const) {
+      const toneGain = ctx.createGain();
+      toneGain.gain.value = level / 3;
+      toneGain.connect(shaper);
+      for (const cents of [-9, 0, 9]) {
+        const osc = ctx.createOscillator();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(freq, now);
+        osc.detune.value = cents;
+        lfoDepth.connect(osc.frequency);
+        osc.connect(toneGain);
+        osc.start(now);
+        osc.stop(now + dur + 0.35);
+      }
+    }
+
+    // Breath / air rush above the tones
+    const air = ctx.createBufferSource();
+    air.buffer = this.noiseBuffer;
+    air.loop = true;
+    const airBp = ctx.createBiquadFilter();
+    airBp.type = 'bandpass';
+    airBp.frequency.value = 2600;
+    airBp.Q.value = 0.9;
+    const airG = ctx.createGain();
+    airG.gain.setValueAtTime(0.0001, now);
+    airG.gain.exponentialRampToValueAtTime(0.09, now + 0.05);
+    airG.gain.linearRampToValueAtTime(0.06, now + dur);
+    airG.gain.exponentialRampToValueAtTime(0.0008, now + dur + 0.28);
+    air.connect(airBp);
+    airBp.connect(airG);
+    airG.connect(env);
+    air.start(now);
+    air.stop(now + dur + 0.35);
   }
 
   /** Mechanical controller notch click */
