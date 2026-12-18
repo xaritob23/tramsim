@@ -70,7 +70,7 @@ export interface TrafficSystem {
   /** Syncs active AI pool when player changes tram (removes AI service tram if player drives it!) */
   setPlayerTram: (playerTramId: TramId) => void;
   /** Remove AI bots on noAiWhenSelected routes when player picks them, and restore when switching away */
-  setPlayerRoute: (newPlayerRouteId: RouteId) => void;
+  setPlayerRoute: (newPlayerRouteId: RouteId | null) => void;
   /** Shifts any AI tram away from the player's chosen terminus spawn point */
   clearNearWorldPos: (x: number, z: number, minDist?: number) => void;
   dispose: () => void;
@@ -1132,7 +1132,7 @@ export function createSharedTrafficSystem(
     }
   };
 
-  const setPlayerRoute = (newPlayerRouteId: RouteId) => {
+  const setPlayerRoute = (newPlayerRouteId: RouteId | null) => {
     for (let i = aiTrams.length - 1; i >= 0; i--) {
       const a = aiTrams[i];
       const b = bundles.get(a.routeId);

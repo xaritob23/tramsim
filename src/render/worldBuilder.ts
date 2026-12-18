@@ -74,12 +74,6 @@ export interface SwitchVisual {
   netSwitch?: NetworkSwitch;
   bladeLeft: THREE.Group;
   bladeRight: THREE.Group;
-  straightMat: THREE.MeshBasicMaterial;
-  divertMat: THREE.MeshBasicMaterial;
-  leftMat?: THREE.MeshBasicMaterial;
-  rightMat?: THREE.MeshBasicMaterial;
-  /** Optional per-branch route-number strip meshes (only active branch visible) */
-  branchPlates?: THREE.Object3D[];
 }
 
 export interface WorldObstacle {
@@ -1369,8 +1363,8 @@ function buildMainBridge(
 
   // Abutment stone portals & vintage riveted entrance signs at both bridge ends!
   const plaqueTex = makeSignTexture(
-    'KARNA BRIDGE · МОСТ КАРНА',
-    'KARNAPUR · 1941',
+    'МОСТ КАРНА',
+    '',
     '#2a2622',
     '#ebd8a4',
     '#9e5b2e',
@@ -1553,7 +1547,7 @@ function buildSecondaryBridge(
 
   // Masonry abutments & expansion joint plaques
   const title = style === 'arch' ? 'СЕВЕРНЫЙ МОСТ' : 'ЮЖНЫЙ ВАНТОВЫЙ МОСТ';
-  const plaqueTex = makeSignTexture(title, 'KTC · р. КАРНА', style === 'arch' ? '#1c3a40' : '#2d261e', '#f2e6c9', '#c98836', 512, 84);
+  const plaqueTex = makeSignTexture(title, '', style === 'arch' ? '#1c3a40' : '#2d261e', '#f2e6c9', '#c98836', 512, 84);
   extraTextures.push(plaqueTex);
   const plaqueMat = new THREE.MeshStandardMaterial({ map: plaqueTex, roughness: 0.65 });
   for (const dir of [-1, 1] as const) {
@@ -1891,8 +1885,8 @@ function buildMainStation(
   }
 
   const signTex = makeSignTexture(
-    'KARNAPUR STATION · ВОКЗАЛ КАРНАПУР',
-    'KARNAPUR JUNCTION · RAILWAYS',
+    'ВОКЗАЛ КАРНАПУР',
+    '',
     '#6e2219',
     '#f4e6c4',
     '#d2ae66',
@@ -2273,7 +2267,7 @@ function buildDrivableDepot(
   g.add(lintel);
 
   // Iconic facade enamel signboard + bay number plaques (1, 2, 3)
-  const sTex = makeSignTexture(depot.name, 'KTC · ТРАМВАЙНОЕ ДЕПО · 1889', '#1c373d', '#f0e2be', '#b5773c', 512, 96);
+  const sTex = makeSignTexture(depot.name, '', '#1c373d', '#f0e2be', '#b5773c', 512, 96);
   extraTextures.push(sTex);
   const sign = new THREE.Mesh(
     new THREE.PlaneGeometry(15.5, 2.05),
@@ -2625,7 +2619,6 @@ function buildDrivableDepot(
   root.add(g);
 
   // 9. Actual drivable rails, overhead contact wire, yard fork frog & main-line merge frogs!
-  const frogMat = new THREE.MeshStandardMaterial({ color: '#45433f', roughness: 0.72, metalness: 0.65 });
   for (let ei = 0; ei < depot.exits.length; ei++) {
     const ex = depot.exits[ei];
     let renderTrack = ex.track;
@@ -2706,22 +2699,6 @@ function buildDrivableDepot(
       false,
       true
     );
-    // Cast-steel merge frog plate where the depot lead joins the main avenue track
-    const mf = ex.mergeFwd.clone().normalize();
-    const mr = new THREE.Vector3(-mf.z, 0, mf.x).normalize();
-    const mb = new THREE.Matrix4().makeBasis(mr, WORLD_UP, mf.clone().negate());
-    const mPad = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.032, 3.8), frogMat);
-    mPad.position.set(ex.mergePos.x - mf.x * 1.4, 0.008, ex.mergePos.z - mf.z * 1.4);
-    mPad.quaternion.setFromRotationMatrix(mb);
-    root.add(mPad);
-  }
-  if (depot.exits.length > 1) {
-    const fs = depot.exits[0].track.sample(depot.exits[0].forkS);
-    const fb = new THREE.Matrix4().makeBasis(fs.right, WORLD_UP, fs.forward.clone().negate());
-    const fPad = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.032, 4.2), frogMat);
-    fPad.position.set(fs.basePos.x, 0.008, fs.basePos.z);
-    fPad.quaternion.setFromRotationMatrix(fb);
-    root.add(fPad);
   }
 
   // 10. Flanking collision circles for СВ-04 free-roam (leaves center pull-out stall 100% unobstructed!)
@@ -2941,8 +2918,147 @@ function buildMarketAlleyDistrict(
   });
 
   const unitBox = new THREE.BoxGeometry(1, 1, 1);
-  const bulbGeo = new THREE.SphereGeometry(0.09, 6, 5);
+  const bulbGeo = new THREE.SphereGeometry(0.085, 6, 5);
+  const ironMat = new THREE.MeshStandardMaterial({ color: '#2b2420', roughness: 0.6, metalness: 0.55 });
   const shopDepth = 4.4;
+  const groundY = -0.072; // flush with cobbleMat surface ribbon
+  const sinkY = -0.18;    // buried below ground/park lawn so nothing ever floats
+
+  const addAlleyShop = (
+    parent: THREE.Group,
+    side: -1 | 1,
+    lat: number,
+    zCenter: number,
+    len: number,
+    depth: number,
+    allowAwningAndCrates: boolean
+  ): number => {
+    const h = 4.9 + rng() * 2.5;
+    const totalH = h - sinkY;
+    const wallX = side * (lat + depth * 0.5);
+    const faceX = side * lat;
+
+    const body = new THREE.Mesh(unitBox, wallMats[Math.floor(rng() * wallMats.length)]);
+    body.scale.set(depth, totalH, len);
+    body.position.set(wallX, sinkY + totalH * 0.5, zCenter);
+    body.castShadow = true;
+    body.receiveShadow = true;
+    parent.add(body);
+
+    const cornice = new THREE.Mesh(unitBox, roofMat);
+    cornice.scale.set(depth + 0.35, 0.28, len + 0.12);
+    cornice.position.set(wallX - side * 0.1, h + 0.12, zCenter);
+    parent.add(cornice);
+
+    const win = new THREE.Mesh(unitBox, winMat);
+    win.scale.set(0.1, 1.85, len * 0.62);
+    win.position.set(faceX - side * 0.03, 1.48, zCenter);
+    parent.add(win);
+
+    if (h > 6.0) {
+      const uw = new THREE.Mesh(unitBox, winMat);
+      uw.scale.set(0.08, 1.1, len * 0.42);
+      uw.position.set(faceX - side * 0.03, h - 1.35, zCenter);
+      parent.add(uw);
+    }
+
+    const sign = new THREE.Mesh(unitBox, signMats[Math.floor(rng() * signMats.length)]);
+    sign.scale.set(0.08, 0.62, Math.min(2.35, len * 0.42));
+    sign.position.set(faceX - side * 0.08, 3.48, zCenter);
+    parent.add(sign);
+
+    if (allowAwningAndCrates && rng() < 0.85) {
+      const awning = new THREE.Mesh(unitBox, awningMats[Math.floor(rng() * awningMats.length)]);
+      awning.scale.set(1.05, 0.08, len * 0.86);
+      awning.position.set(faceX - side * 0.5, 2.88, zCenter);
+      awning.rotation.z = side * 0.34;
+      parent.add(awning);
+    }
+
+    if (allowAwningAndCrates && rng() < 0.72) {
+      for (const cz of [-1.8, 1.6]) {
+        const crate = new THREE.Mesh(unitBox, woodMat);
+        crate.scale.set(0.46, 0.46, 0.78);
+        crate.position.set(faceX - side * 0.28, groundY + 0.22, zCenter + cz);
+        parent.add(crate);
+        const goods = new THREE.Mesh(unitBox, crateMats[Math.floor(rng() * crateMats.length)]);
+        goods.scale.set(0.38, 0.16, 0.68);
+        goods.position.set(faceX - side * 0.28, groundY + 0.51, zCenter + cz);
+        parent.add(goods);
+      }
+    }
+    return h;
+  };
+
+  // Parabolic sagging festoon garland whose cord follows the exact bulb curve & anchors to both walls/roof riser posts
+  const addSaggingGarland = (
+    parent: THREE.Group,
+    xL: number,
+    hL: number,
+    xR: number,
+    hR: number,
+    zLocal: number,
+    anchorY: number,
+    sag: number,
+    bulbCount: number,
+    colorSeed: number
+  ): void => {
+    const span = xR - xL;
+    if (span < 1.5) return;
+    const catY = (t: number) => anchorY - 4 * t * (1 - t) * sag;
+
+    for (const [ax, topH, side] of [[xL, hL, -1], [xR, hR, 1]] as const) {
+      if (topH < anchorY + 0.14) {
+        const postBot = topH - 0.12;
+        const postTop = anchorY + 0.18;
+        const post = new THREE.Mesh(unitBox, ironMat);
+        post.scale.set(0.08, postTop - postBot, 0.08);
+        post.position.set(ax + side * 0.06, (postBot + postTop) * 0.5, zLocal);
+        parent.add(post);
+      } else {
+        const brk = new THREE.Mesh(unitBox, ironMat);
+        brk.scale.set(0.18, 0.08, 0.08);
+        brk.position.set(ax + side * 0.04, anchorY, zLocal);
+        parent.add(brk);
+      }
+    }
+
+    const segs = 10;
+    for (let i = 0; i < segs; i++) {
+      const t0 = i / segs;
+      const t1 = (i + 1) / segs;
+      const px0 = xL + span * t0;
+      const py0 = catY(t0);
+      const px1 = xL + span * t1;
+      const py1 = catY(t1);
+      const dx = px1 - px0;
+      const dy = py1 - py0;
+      const segLen = Math.hypot(dx, dy);
+      const seg = new THREE.Mesh(unitBox, wireMat);
+      seg.scale.set(segLen + 0.025, 0.028, 0.028);
+      seg.position.set((px0 + px1) * 0.5, (py0 + py1) * 0.5, zLocal);
+      seg.rotation.z = Math.atan2(dy, dx);
+      parent.add(seg);
+    }
+
+    for (let i = 0; i < bulbCount; i++) {
+      const t = (i + 1) / (bulbCount + 1);
+      const bx = xL + span * t;
+      const by = catY(t);
+      const drop = new THREE.Mesh(unitBox, wireMat);
+      drop.scale.set(0.02, 0.085, 0.02);
+      drop.position.set(bx, by - 0.042, zLocal);
+      parent.add(drop);
+      const bulb = new THREE.Mesh(bulbGeo, lanternMats[Math.abs(i + colorSeed) % lanternMats.length]);
+      bulb.position.set(bx, by - 0.11, zLocal);
+      parent.add(bulb);
+    }
+  };
+
+  // 5 perpendicular cross-alley intersections (straight segments, well clear of the 3 stops & S-bends)
+  const crossAlleySs = [363.2, 425.6, 628.4, 714.2, 924.8];
+  const isCrossAlleySlot = (s: number) => crossAlleySs.some((cs) => Math.abs(s - cs) < 3.95);
+
   let wasAlley = false;
   const entryArches: number[] = [];
 
@@ -2952,7 +3068,7 @@ function buildMarketAlleyDistrict(
     if (inAlley && !wasAlley) entryArches.push(s);
     if (!inAlley && wasAlley) entryArches.push(Math.max(20, s - 7.8));
     wasAlley = inAlley;
-    if (!inAlley) continue;
+    if (!inAlley || isCrossAlleySlot(s)) continue;
 
     const curv = Math.abs(smp.curvature);
     const tightLat = curv > 0.01 ? 4.45 : 3.85; // extra corner swing clearance on bends for 23.6 m СМЕ!
@@ -2963,105 +3079,101 @@ function buildMarketAlleyDistrict(
     const m4 = new THREE.Matrix4().makeBasis(smp.right, WORLD_UP, smp.forward.clone().negate());
     g.quaternion.setFromRotationMatrix(m4);
 
-    for (const side of [-1, 1] as const) {
-      // Keep right-side boarding platform & shelter fully clear of shop awnings at the 3 alley stops
-      const lat = side === 1 && nearStop ? Math.max(tightLat, 4.35) : tightLat;
-      const h = 4.9 + rng() * 2.5;
-      const len = curv > 0.01 ? 6.2 : 7.35;
-      const wallX = side * (lat + shopDepth * 0.5);
-      const faceX = side * lat;
+    const len = curv > 0.01 ? 6.2 : 7.35;
+    const latL = tightLat;
+    const latR = nearStop ? Math.max(tightLat, 4.35) : tightLat;
+    const hL = addAlleyShop(g, -1, latL, 0, len, shopDepth, true);
+    const hR = addAlleyShop(g, 1, latR, 0, len, shopDepth, !nearStop);
 
-      const body = new THREE.Mesh(unitBox, wallMats[Math.floor(rng() * wallMats.length)]);
-      body.scale.set(shopDepth, h, len);
-      body.position.set(wallX, h * 0.5, 0);
-      body.castShadow = true;
-      body.receiveShadow = true;
-      g.add(body);
-
-      const cornice = new THREE.Mesh(unitBox, roofMat);
-      cornice.scale.set(shopDepth + 0.35, 0.28, len + 0.12);
-      cornice.position.set(wallX - side * 0.1, h + 0.12, 0);
-      g.add(cornice);
-
-      // Glowing shopfront display window + wooden frame
-      const win = new THREE.Mesh(unitBox, winMat);
-      win.scale.set(0.1, 1.85, len * 0.62);
-      win.position.set(faceX - side * 0.03, 1.55, 0);
-      g.add(win);
-
-      // Upper-story window when 2 floors tall
-      if (h > 6.0) {
-        const uw = new THREE.Mesh(unitBox, winMat);
-        uw.scale.set(0.08, 1.1, len * 0.42);
-        uw.position.set(faceX - side * 0.03, h - 1.35, 0);
-        g.add(uw);
-      }
-
-      // Signboard above storefront
-      const sign = new THREE.Mesh(unitBox, signMats[Math.floor(rng() * signMats.length)]);
-      sign.scale.set(0.08, 0.62, 2.35);
-      sign.position.set(faceX - side * 0.08, 3.55, 0);
-      g.add(sign);
-
-      // Slanted awning (edge stops >= 2.8 m from track centerline, well clear of 1.26 m tram half-width!)
-      if (!(side === 1 && nearStop) && rng() < 0.85) {
-        const awning = new THREE.Mesh(unitBox, awningMats[Math.floor(rng() * awningMats.length)]);
-        awning.scale.set(1.05, 0.08, len * 0.86);
-        awning.position.set(faceX - side * 0.5, 2.95, 0);
-        awning.rotation.z = side * 0.34;
-        g.add(awning);
-      }
-
-      // Compact wooden produce/goods crates hugging the wall (past 3.25 m from centerline)
-      if (!(side === 1 && nearStop) && rng() < 0.72) {
-        for (const cz of [-1.8, 1.6]) {
-          const crate = new THREE.Mesh(unitBox, woodMat);
-          crate.scale.set(0.46, 0.44, 0.78);
-          crate.position.set(faceX - side * 0.28, 0.22, cz);
-          g.add(crate);
-          const goods = new THREE.Mesh(unitBox, crateMats[Math.floor(rng() * crateMats.length)]);
-          goods.scale.set(0.38, 0.16, 0.68);
-          goods.position.set(faceX - side * 0.28, 0.5, cz);
-          g.add(goods);
-        }
-      }
-    }
-
-    // Overhead cross-street span wire + warm festoon lanterns strictly ABOVE the 5.55 m trolley wire!
     if (Math.floor(s / 7.8) % 2 === 0) {
-      const spanW = tightLat * 2 + 0.4;
-      const wireY = 6.38;
-      const wire = new THREE.Mesh(unitBox, wireMat);
-      wire.scale.set(spanW, 0.025, 0.025);
-      wire.position.set(0, wireY, 0);
-      g.add(wire);
-      for (let i = -3; i <= 3; i++) {
-        const lx = i * (spanW * 0.125);
-        const sag = Math.cos((i / 3) * Math.PI * 0.5) * 0.28;
-        const bulb = new THREE.Mesh(bulbGeo, lanternMats[Math.abs(i + Math.floor(s)) % lanternMats.length]);
-        bulb.position.set(lx, wireY - sag, 0);
-        g.add(bulb);
-      }
+      const localWireH = smp.wireY - smp.basePos.y;
+      const anchorY = Math.max(6.28, localWireH + 0.92);
+      addSaggingGarland(g, -latL, hL, latR, hR, 0, anchorY, 0.28, 7, Math.floor(s));
     }
 
     chunks.addAt(smp.basePos.x, smp.basePos.z, g);
   }
 
-  // Two welcoming iron entry arches at both ends of the 10 km/h alley
-  const archTex = makeSignTexture('ТОРГОВЫЕ РЯДЫ', 'УЗКИЙ ПРОЕЗД · ОГРАНИЧЕНИЕ 10 КМ/Ч', '#521e24', '#fff0cc', '#e8b95a', 512, 96);
+  // 5 intersecting trackless pedestrian market alleys (no rails, no catenary)
+  const crossCobbleMap = tex.cobble.map.clone();
+  crossCobbleMap.needsUpdate = true;
+  crossCobbleMap.wrapS = THREE.RepeatWrapping;
+  crossCobbleMap.wrapT = THREE.RepeatWrapping;
+  crossCobbleMap.repeat.set(3.2, 22);
+  extraTextures.push(crossCobbleMap);
+  const crossCobbleMat = new THREE.MeshStandardMaterial({
+    map: crossCobbleMap,
+    roughness: 0.88,
+    metalness: 0.06,
+  });
+  const sideHalfW = 3.55;
+  const sideArmLen = 42.0;
+  const sideCobbleGeo = new THREE.PlaneGeometry(sideHalfW * 2 + 3.2, sideArmLen * 2 + 12);
+  sideCobbleGeo.rotateX(-Math.PI * 0.5);
+
+  for (let ci = 0; ci < crossAlleySs.length; ci++) {
+    const cs = crossAlleySs[ci];
+    const smp = tr.sample(cs);
+    const cg = new THREE.Group();
+    cg.position.copy(smp.basePos);
+    const cm4 = new THREE.Matrix4().makeBasis(smp.forward, WORLD_UP, smp.right);
+    cg.quaternion.setFromRotationMatrix(cm4);
+
+    const pave = new THREE.Mesh(sideCobbleGeo, crossCobbleMat);
+    pave.position.set(0, groundY - 0.004, 0);
+    pave.receiveShadow = true;
+    cg.add(pave);
+
+    for (const dir of [-1, 1] as const) {
+      for (let ri = 0; ri < 5; ri++) {
+        const zc = dir * (11.6 + ri * 7.2);
+        const hL = addAlleyShop(cg, -1, sideHalfW, zc, 6.85, shopDepth, true);
+        const hR = addAlleyShop(cg, 1, sideHalfW, zc, 6.85, shopDepth, true);
+        if (ri % 2 === 0) {
+          addSaggingGarland(cg, -sideHalfW, hL, sideHalfW, hR, zc, 5.55, 0.34, 7, ci * 13 + ri);
+        }
+      }
+      const endH = 6.2 + rng() * 1.4;
+      const endTotalH = endH - sinkY;
+      const endZ = dir * (sideArmLen + 2.8);
+      const endW = sideHalfW * 2 + shopDepth * 2;
+      const endBody = new THREE.Mesh(unitBox, wallMats[Math.floor(rng() * wallMats.length)]);
+      endBody.scale.set(endW, endTotalH, 4.2);
+      endBody.position.set(0, sinkY + endTotalH * 0.5, endZ);
+      endBody.castShadow = true;
+      endBody.receiveShadow = true;
+      cg.add(endBody);
+      const endCornice = new THREE.Mesh(unitBox, roofMat);
+      endCornice.scale.set(endW + 0.3, 0.3, 4.5);
+      endCornice.position.set(0, endH + 0.14, endZ);
+      cg.add(endCornice);
+      const endWin = new THREE.Mesh(unitBox, winMat);
+      endWin.scale.set(4.8, 1.9, 0.1);
+      endWin.position.set(0, 1.48, endZ - dir * 2.12);
+      cg.add(endWin);
+      const endSign = new THREE.Mesh(unitBox, signMats[Math.floor(rng() * signMats.length)]);
+      endSign.scale.set(2.8, 0.65, 0.1);
+      endSign.position.set(0, 3.55, endZ - dir * 2.16);
+      cg.add(endSign);
+    }
+    chunks.addAt(smp.basePos.x, smp.basePos.z, cg);
+  }
+
+  // Two welcoming iron entry arches at both ends of the alley (clean name only)
+  const archTex = makeSignTexture('ТОРГОВЫЕ РЯДЫ', '', '#521e24', '#fff0cc', '#e8b95a', 512, 96);
   extraTextures.push(archTex);
   const archSignMat = new THREE.MeshStandardMaterial({ map: archTex, roughness: 0.45 });
-  const ironMat = new THREE.MeshStandardMaterial({ color: '#2b2420', roughness: 0.6, metalness: 0.55 });
   for (const as of entryArches.slice(0, 2)) {
     const smp = tr.sample(as);
     const ag = new THREE.Group();
     ag.position.copy(smp.basePos);
     const m4 = new THREE.Matrix4().makeBasis(smp.right, WORLD_UP, smp.forward.clone().negate());
     ag.quaternion.setFromRotationMatrix(m4);
+    const colH = 7.2 - sinkY;
     for (const sx of [-1, 1]) {
       const col = new THREE.Mesh(unitBox, ironMat);
-      col.scale.set(0.32, 7.2, 0.32);
-      col.position.set(sx * 3.75, 3.6, 0);
+      col.scale.set(0.32, colH, 0.32);
+      col.position.set(sx * 3.75, sinkY + colH * 0.5, 0);
       ag.add(col);
       const lamp = new THREE.Mesh(bulbGeo, lampBulbMat);
       lamp.scale.setScalar(1.8);
@@ -3070,7 +3182,7 @@ function buildMarketAlleyDistrict(
     }
     const beam = new THREE.Mesh(unitBox, archSignMat);
     beam.scale.set(7.6, 0.92, 0.22);
-    beam.position.set(0, 6.78, 0); // clears 5.55 m wire by > 0.77 m!
+    beam.position.set(0, 6.78, 0);
     ag.add(beam);
     chunks.addAt(smp.basePos.x, smp.basePos.z, ag);
   }
@@ -3140,7 +3252,7 @@ function buildTurnaroundLoopTerminals(
       g.add(win);
     }
 
-    const sTex = makeSignTexture(lp.title, 'ДИСПЕТЧЕРСКАЯ · ОТСТОЙ ТРАМВАЕВ', '#1d453d', '#fff2d2', '#d9ad54', 384, 84);
+    const sTex = makeSignTexture(lp.title, '', '#1d453d', '#fff2d2', '#d9ad54', 384, 84);
     extraTextures.push(sTex);
     const sMat = new THREE.MeshStandardMaterial({ map: sTex, roughness: 0.5 });
     for (const sz of [-1, 1]) {
@@ -3273,10 +3385,10 @@ function buildHighwayAndVillageDistrict(
 
   // 4 overhead highway portal gantries with legible blue destination signage
   const gantryDefs: { x: number; tE: string; sE: string; tW: string; sW: string }[] = [
-    { x: 780, tE: 'М-4 · Д. ЛУГОВАЯ →', sE: 'АЗС 700 м · ПОВОРОТ 1.5 км', tW: '← КАРНАПУР · ЦЕНТР', sW: 'ЮЖНЫЙ МОСТ · ВОКЗАЛ' },
-    { x: 1360, tE: 'АЗС «ВОСТОЧНАЯ» ↘', sE: '150 м · 24 ЧАСА', tW: '← УНИВЕРСИТЕТ', sW: 'ТЕХНОПАРК · ДЕПО' },
-    { x: 1980, tE: 'Д. ЛУГОВАЯ ↗ 300 м', sE: 'ПРУД · СЕЛЬМАГ · ЧАСОВНЯ', tW: '← КАРНАПУР · М-4', sW: 'ВОСТОЧНЫЙ РАЙОН' },
-    { x: 2580, tE: 'ВОСТОЧНАЯ ТРАССА М-4 →', sE: 'ОБЛАСТЬ · ОБЪЕЗДНАЯ', tW: '← Д. ЛУГОВАЯ · КАРНАПУР', sW: 'ТРАМВАЙ №31 РЯДОМ' },
+    { x: 780, tE: 'М-4 · Д. ЛУГОВАЯ →', sE: '', tW: '← КАРНАПУР', sW: '' },
+    { x: 1360, tE: 'АЗС «ВОСТОЧНАЯ» ↘', sE: '', tW: '← УНИВЕРСИТЕТ', sW: '' },
+    { x: 1980, tE: 'Д. ЛУГОВАЯ ↗', sE: '', tW: '← КАРНАПУР · М-4', sW: '' },
+    { x: 2580, tE: 'М-4 →', sE: '', tW: '← Д. ЛУГОВАЯ · КАРНАПУР', sW: '' },
   ];
   for (const gd of gantryDefs) {
     const gg = new THREE.Group();
@@ -3331,7 +3443,7 @@ function buildHighwayAndVillageDistrict(
   shop.position.set(11, 1.95, 5);
   const shopBand = new THREE.Mesh(new THREE.BoxGeometry(14.3, 0.75, 8.8), canopyTrim);
   shopBand.position.set(11, 3.7, 5);
-  const azsSignTex = makeSignTexture('АЗС «ВОСТОЧНАЯ»', 'АИ-92 · АИ-95 · ДТ · КОФЕ', '#1a2430', '#ffe082', '#e06b18', 384, 128);
+  const azsSignTex = makeSignTexture('АЗС «ВОСТОЧНАЯ»', '', '#1a2430', '#ffe082', '#e06b18', 384, 128);
   extraTextures.push(azsSignTex);
   const azsSign = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 2.0), new THREE.MeshBasicMaterial({ map: azsSignTex }));
   azsSign.position.set(11, 3.6, 0.56);
@@ -3596,7 +3708,7 @@ function buildHighwayAndVillageDistrict(
   smBody.position.y = 1.85;
   const smRoof = new THREE.Mesh(new THREE.BoxGeometry(13.8, 0.8, 9.0), roofMats[4]);
   smRoof.position.y = 4.2;
-  const smTex = makeSignTexture('СЕЛЬМАГ', 'ПРОДУКТЫ · ХЛЕБ · МОЛОКО', '#24523a', '#fff6d6', '#e0a938', 320, 100);
+  const smTex = makeSignTexture('СЕЛЬМАГ', '', '#24523a', '#fff6d6', '#e0a938', 320, 100);
   extraTextures.push(smTex);
   const smSign = new THREE.Mesh(new THREE.PlaneGeometry(5.8, 1.45), new THREE.MeshBasicMaterial({ map: smTex }));
   smSign.position.set(0, 3.4, -4.16);
@@ -3620,7 +3732,7 @@ function buildHighwayAndVillageDistrict(
   chunks.addAt(2485, 972, well);
 
   // Village entrance sign boards «д. ЛУГОВАЯ»
-  const vilSignTex = makeSignTexture('д. ЛУГОВАЯ', 'КАРНАПУРСКИЙ РАЙОН', '#f4f4f0', '#161a1d', '#161a1d', 320, 110);
+  const vilSignTex = makeSignTexture('д. ЛУГОВАЯ', '', '#f4f4f0', '#161a1d', '#161a1d', 320, 110);
   extraTextures.push(vilSignTex);
   const vilSignMat = new THREE.MeshBasicMaterial({ map: vilSignTex, side: THREE.DoubleSide });
   for (const [sx, sz, ry] of [
@@ -3825,14 +3937,7 @@ function buildForestDistrict(
       lrMesh.rotation.y = ang;
       sidGroup.add(lrMesh);
     }
-    const swPost = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 1.35, 6), woodMat);
-    swPost.position.set(sidX - 1.8, ym + 0.65, zEnd);
-    const swFlag = new THREE.Mesh(
-      new THREE.BoxGeometry(0.32, 0.32, 0.05),
-      new THREE.MeshStandardMaterial({ color: '#c43222', roughness: 0.55 })
-    );
-    swFlag.position.set(sidX - 1.8, ym + 1.32, zEnd);
-    sidGroup.add(swPost, swFlag);
+
   }
   chunks.addAt(sidX, 0, sidGroup);
 
@@ -4012,7 +4117,7 @@ function buildSwitchConnectors(
   chunks: ChunkGrid,
   links: TrackSwitchLink[],
   tex: TextureLibrary,
-  extraTextures: THREE.Texture[],
+  _extraTextures: THREE.Texture[],
   wetRoadMats: THREE.MeshStandardMaterial[],
   dynamicRoots: THREE.Object3D[]
 ): SwitchVisual[] {
@@ -4042,12 +4147,6 @@ function buildSwitchConnectors(
     roughness: 0.28,
   });
   const grooveMat = new THREE.MeshStandardMaterial({ color: '#1b1d1f', roughness: 0.92 });
-  const plateMat = new THREE.MeshStandardMaterial({
-    color: '#2c3034',
-    map: tex.rustMetal,
-    roughness: 0.72,
-    metalness: 0.74,
-  });
   const bladeMat = new THREE.MeshStandardMaterial({
     color: '#d8dfe6',
     metalness: 0.9,
@@ -4057,11 +4156,6 @@ function buildSwitchConnectors(
     map: tex.sleeperWood,
     color: '#634f3a',
     roughness: 0.94,
-  });
-  const boxYellowMat = new THREE.MeshStandardMaterial({
-    color: '#d99e26',
-    roughness: 0.55,
-    metalness: 0.25,
   });
   const postMat = new THREE.MeshStandardMaterial({
     color: '#2a2d30',
@@ -4153,19 +4247,6 @@ function buildSwitchConnectors(
     swGroup.quaternion.setFromRotationMatrix(m0);
     swGroup.userData.noMerge = true;
 
-    // Steel turnout tie-plate pad beneath blades
-    const pad = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.036, 4.4), plateMat);
-    pad.position.set(0, 0.02, -1.6);
-    swGroup.add(pad);
-    // Yellow/black threshold toe bar marking the exact point of divergence
-    const toeBar = new THREE.Mesh(new THREE.BoxGeometry(2.25, 0.045, 0.18), boxYellowMat);
-    toeBar.position.set(0, 0.024, 0.55);
-    swGroup.add(toeBar);
-    // Overhead wire frog plate
-    const frog = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.05, 0.68), boxYellowMat);
-    frog.position.set(0, s0.wireY - s0.pos.y + 0.04, -0.4);
-    swGroup.add(frog);
-
     // Movable steel switch blade tongues (остряки) hinged at z = -3.6, toe swinging at z = -0.2
     const makeBlade = (x: number) => {
       const piv = new THREE.Group();
@@ -4182,72 +4263,9 @@ function buildSwitchConnectors(
     const bladeLeft = makeBlade(-halfG + 0.06);
     const bladeRight = makeBlade(halfG - 0.06);
 
-    // Electric switch point motor box (электропривод) & tie rod on the outside
-    const boxSide = 1; // right side (driver's viewing side!)
-    const motor = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.28, 0.72), boxYellowMat);
-    motor.position.set(boxSide * 1.48, 0.14, -0.2);
-    const motorLid = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.05, 0.76), postMat);
-    motorLid.position.set(boxSide * 1.48, 0.29, -0.2);
-    const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 1.35, 6), bladeMat);
-    rod.rotation.z = Math.PI * 0.5;
-    rod.position.set(boxSide * 0.72, 0.065, -0.2);
-    swGroup.add(motor, motorLid, rod);
-
-    // Illuminated 3D switch-direction signal lantern (стрелочный указатель) facing approaching tram (+Z)
-    const indX = 2.85;
-    const indZ = 1.6;
-    const indPost = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 3.65, 7), postMat);
-    indPost.position.set(indX, 1.825, indZ);
-    const indHousing = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.68, 0.34), postMat);
-    indHousing.position.set(indX, 3.45, indZ);
-    const hood = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.08, 0.26), postMat);
-    hood.position.set(indX, 3.81, indZ + 0.18);
-    swGroup.add(indPost, indHousing, hood);
-
-    const straightMat = new THREE.MeshBasicMaterial({ color: '#e6fff2' });
-    const divertMat = new THREE.MeshBasicMaterial({ color: '#3b2408' });
-    // Vertical bar `|` = continue straight on main route
-    const barS = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 0.48), straightMat);
-    barS.position.set(indX, 3.45, indZ + 0.18);
-    barS.userData.noMerge = true;
-    // Angled bar `/` or `\` = diverge onto branch toward turnSide!
-    const barD = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 0.48), divertMat);
-    barD.position.set(indX + link.turnSide * 0.02, 3.45, indZ + 0.185);
-    barD.rotation.z = link.turnSide * -0.58;
-    barD.userData.noMerge = true;
-    swGroup.add(barS, barD);
-
-    // Crisp destination route number plate right under the lantern (e.g. "↱ №12")
-    const toSpec = ROUTE_SPECS[link.def.toRoute];
-    const arrow = link.turnSide > 0 ? '↱' : '↰';
-    const plateTex = makeSignTexture(
-      `${arrow} №${toSpec.number}`,
-      'СТРЕЛКА [Y]',
-      '#151a1f',
-      '#ffd166',
-      '#d99e26',
-      192,
-      84
-    );
-    extraTextures.push(plateTex);
-    const signPlate = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.84, 0.36),
-      new THREE.MeshBasicMaterial({ map: plateTex })
-    );
-    signPlate.position.set(indX, 2.86, indZ + 0.12);
-    swGroup.add(signPlate);
-
     root.add(swGroup);
     dynamicRoots.push(swGroup);
-    visuals.push({ link, bladeLeft, bladeRight, straightMat, divertMat });
-
-    // 4. Converging merge frog plate at toS
-    const sEnd = tr.sample(tr.totalLength);
-    const endPad = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.036, 3.4), plateMat);
-    endPad.position.set(sEnd.pos.x, sEnd.pos.y + 0.02, sEnd.pos.z);
-    const mEnd = new THREE.Matrix4().makeBasis(sEnd.right, WORLD_UP, sEnd.forward.clone().negate());
-    endPad.quaternion.setFromRotationMatrix(mEnd);
-    chunks.addAt(sEnd.pos.x, sEnd.pos.z, endPad);
+    visuals.push({ link, bladeLeft, bladeRight });
     void midSmp;
   }
 
@@ -4267,51 +4285,19 @@ function buildSwitchConnectors(
  */
 function buildNetworkSwitches(
   root: THREE.Group,
-  chunks: ChunkGrid,
+  _chunks: ChunkGrid,
   network: TramNetwork,
-  tex: TextureLibrary,
-  extraTextures: THREE.Texture[],
+  _tex: TextureLibrary,
+  _extraTextures: THREE.Texture[],
   dynamicRoots: THREE.Object3D[]
 ): SwitchVisual[] {
   const visuals: SwitchVisual[] = [];
-  const plateMat = new THREE.MeshStandardMaterial({
-    color: '#2c3035',
-    map: tex.rustMetal,
-    roughness: 0.72,
-    metalness: 0.74,
-  });
-  const chairMat = new THREE.MeshStandardMaterial({
-    color: '#464d54',
-    roughness: 0.62,
-    metalness: 0.78,
-  });
   const bladeMat = new THREE.MeshStandardMaterial({
     color: '#dde4ea',
     metalness: 0.92,
     roughness: 0.2,
   });
-  const boxYellowMat = new THREE.MeshStandardMaterial({
-    color: '#e0a224',
-    roughness: 0.5,
-    metalness: 0.28,
-  });
-  const darkMetalMat = new THREE.MeshStandardMaterial({
-    color: '#1b1f24',
-    roughness: 0.68,
-    metalness: 0.62,
-  });
   const hg = TRACK_GAUGE * 0.5;
-
-  const makeArrowTex = (glyph: string) => {
-    const t = makeSignTexture(glyph, '', '#0e1418', '#ffffff', '#0e1418', 128, 128);
-    extraTextures.push(t);
-    return t;
-  };
-  const texUp = makeArrowTex('↑');
-  const texLeft = makeArrowTex('↰');
-  const texRight = makeArrowTex('↱');
-  const chevTex = makeSignTexture('▼', '', 'rgba(0,0,0,0)', '#f0be4a', 'rgba(0,0,0,0)', 128, 128);
-  extraTextures.push(chevTex);
 
   for (const sw of network.switches) {
     const port = network.ports.get(sw.portId);
@@ -4320,53 +4306,13 @@ function buildNetworkSwitches(
     const right = new THREE.Vector3(-port.fz, 0, port.fx).normalize();
     const basis = new THREE.Matrix4().makeBasis(right, WORLD_UP, fwd.clone().negate());
 
-    // Static riveted steel switch-bed plate, sliding chair plates & painted approach chevron
-    const staticG = new THREE.Group();
-    staticG.position.set(port.x, 0, port.z);
-    staticG.quaternion.setFromRotationMatrix(basis);
-
-    const bed = new THREE.Mesh(new THREE.BoxGeometry(2.12, 0.036, 4.4), plateMat);
-    bed.position.set(0, 0.008, -2.1);
-    staticG.add(bed);
-    for (let k = 0; k < 5; k++) {
-      const chair = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.022, 0.2), chairMat);
-      chair.position.set(0, 0.022, -0.45 - k * 0.88);
-      staticG.add(chair);
-    }
-    // Electric point-motor housing (электропривод) tucked neatly on right edge of switch toe
-    const motorBox = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.24, 0.78), boxYellowMat);
-    motorBox.position.set(1.48, 0.12, -0.55);
-    staticG.add(motorBox);
-    const motorLid = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.04, 0.82), darkMetalMat);
-    motorLid.position.set(1.48, 0.25, -0.55);
-    staticG.add(motorLid);
-    const tieRod = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.038, 0.075), chairMat);
-    tieRod.position.set(0.35, 0.028, -0.45);
-    staticG.add(tieRod);
-
-    // Overhead wire frog diamond pan at WIRE_BASE_HEIGHT
-    const frogPan = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.04, 1.35), darkMetalMat);
-    frogPan.position.set(0, WIRE_BASE_HEIGHT + 0.03, -0.6);
-    staticG.add(frogPan);
-
-    // Subtle yellow painted warning bar ahead of the switch toe (+Z = approach side)
-    const warnBar = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.5, 0.22),
-      new THREE.MeshBasicMaterial({ color: '#e6b23a', transparent: true, opacity: 0.72, depthWrite: false })
-    );
-    warnBar.rotation.x = -Math.PI * 0.5;
-    warnBar.position.set(0, 0.008, 1.45);
-    staticG.add(warnBar);
-    chunks.addAt(port.x, port.z, staticG);
-
-    // Dynamic animated group: tapered switch blades (остряки) + glowing 3D direction lantern & route strip
+    // Dynamic animated tapered switch blades (остряки) only — clean tracks & catenary
     const swGroup = new THREE.Group();
     swGroup.position.set(port.x, 0, port.z);
     swGroup.quaternion.setFromRotationMatrix(basis);
 
     const makeBlade = (xSign: -1 | 1) => {
       const piv = new THREE.Group();
-      // Hinge (корень остряка) at z = -0.15; tapered blade points forward toward -Z!
       piv.position.set(xSign * (hg - 0.07), 0.036, -0.15);
       const blade = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.044, 3.85), bladeMat);
       blade.position.set(0, 0, -1.92);
@@ -4380,88 +4326,9 @@ function buildNetworkSwitches(
     const bladeRight = makeBlade(1);
     swGroup.add(bladeLeft, bladeRight);
 
-    // Post + multi-aspect overhead/curbside direction lantern mounted cleanly to the right (x = +2.45 m)
-    const indX = 2.42;
-    const indZ = 0.25;
-    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.064, 4.15, 7), darkMetalMat);
-    post.position.set(indX, 2.08, indZ);
-    swGroup.add(post);
-
-    const hasLeft = sw.branches.some((b) => b.turnSide === -1);
-    const hasStraight = sw.branches.some((b) => b.turnSide === 0);
-    const hasRight = sw.branches.some((b) => b.turnSide === 1);
-    const lampBoxW = 0.96;
-    const lampBox = new THREE.Mesh(new THREE.BoxGeometry(lampBoxW, 0.44, 0.2), darkMetalMat);
-    lampBox.position.set(indX, 3.65, indZ);
-    swGroup.add(lampBox);
-
-    const leftMat = new THREE.MeshBasicMaterial({ map: texLeft, color: '#262014' });
-    const straightMat = new THREE.MeshBasicMaterial({ map: texUp, color: '#e6fff2' });
-    const rightMat = new THREE.MeshBasicMaterial({ map: texRight, color: '#262014' });
-    const lGeo = new THREE.PlaneGeometry(0.28, 0.28);
-    if (hasLeft) {
-      const m = new THREE.Mesh(lGeo, leftMat);
-      m.position.set(indX - 0.3, 3.65, indZ + 0.11);
-      swGroup.add(m);
-    }
-    if (hasStraight) {
-      const m = new THREE.Mesh(lGeo, straightMat);
-      m.position.set(indX, 3.65, indZ + 0.11);
-      swGroup.add(m);
-    }
-    if (hasRight) {
-      const m = new THREE.Mesh(lGeo, rightMat);
-      m.position.set(indX + 0.3, 3.65, indZ + 0.11);
-      swGroup.add(m);
-    }
-
-    // Crisp swappable route-number plate directly beneath lantern showing active branch routes!
-    const branchPlates: THREE.Object3D[] = sw.branches.map((br) => {
-      const nums = br.routes.map((r) => ROUTE_SPECS[r].number).join(' · ');
-      const arrow = br.turnSide === 0 ? '↑' : br.turnSide < 0 ? '↰' : '↱';
-      const pTex = makeSignTexture(
-        `${arrow} №${nums}`,
-        br.label.slice(0, 20),
-        '#11181e',
-        br.turnSide === 0 ? '#a8ffd0' : '#ffd066',
-        br.turnSide === 0 ? '#2e8c62' : '#d99e26',
-        256,
-        92
-      );
-      extraTextures.push(pTex);
-      const plate = new THREE.Mesh(
-        new THREE.PlaneGeometry(1.18, 0.42),
-        new THREE.MeshBasicMaterial({ map: pTex })
-      );
-      plate.position.set(indX, 3.16, indZ + 0.11);
-      swGroup.add(plate);
-      return plate;
-    });
-
     root.add(swGroup);
     dynamicRoots.push(swGroup);
-    visuals.push({
-      netSwitch: sw,
-      bladeLeft,
-      bladeRight,
-      straightMat,
-      divertMat: rightMat,
-      leftMat,
-      rightMat,
-      branchPlates,
-    });
-  }
-
-  // Also add sleek cast-steel merge frog plates at every converging port (incoming.length >= 2)
-  for (const port of network.ports.values()) {
-    if (port.incoming.length < 2) continue;
-    const fwd = new THREE.Vector3(port.fx, 0, port.fz).normalize();
-    const right = new THREE.Vector3(-port.fz, 0, port.fx).normalize();
-    const basis = new THREE.Matrix4().makeBasis(right, WORLD_UP, fwd.clone().negate());
-    const pad = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.032, 3.6), plateMat);
-    pad.position.set(port.x - fwd.x * 1.6, 0.006, port.z - fwd.z * 1.6);
-    pad.quaternion.setFromRotationMatrix(basis);
-    chunks.addAt(port.x, port.z, pad);
+    visuals.push({ netSwitch: sw, bladeLeft, bladeRight });
   }
 
   return visuals;
@@ -4667,14 +4534,7 @@ export async function buildSharedWorldAsync(
     templeJuncSlab.position.set(-448, -0.078, -1024);
     templeJuncSlab.receiveShadow = true;
     root.add(templeJuncSlab);
-    // Cast-steel crossing frog plates at the entry turnout, exit diamond crossing & stem Y-fork
-    const jFrogMat = new THREE.MeshStandardMaterial({ color: '#45433f', roughness: 0.72, metalness: 0.65 });
-    for (const [fx, fz, rot] of [[-437.85, -985.56, 0], [-442.05, -1005.02, 0.38], [-440.0, -1083.5, 0]] as [number, number, number][]) {
-      const fp = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.02, 3.6), jFrogMat);
-      fp.position.set(fx, -0.055, fz);
-      fp.rotation.y = rot;
-      root.add(fp);
-    }
+
 
     const zebraMat = new THREE.MeshBasicMaterial({ color: '#d8d2c2', transparent: true, opacity: 0.42 });
     for (const h of network.hubs) {
@@ -4965,7 +4825,7 @@ export async function buildSharedWorldAsync(
 
   const isSecondaryBranch = item.id === 'cor_alley';
   const leftEdge = (s: TrackSample): number => {
-    if (s.zone === 'alley') return -3.85;
+    if (s.zone === 'alley') return -5.2;
     if (isSingle) return -2.45;
     if (isSpine) return -MAIN_BRIDGE.trackHalfSep; // meets twin rail cleanly at z = 0 with ZERO overlap!
     if (isLoop) return -2.1;
@@ -4989,7 +4849,7 @@ export async function buildSharedWorldAsync(
     return -(isSecondaryBranch ? Math.min(5.8, lo + 0.26) : lo);
   };
   const rightEdge = (s: TrackSample): number => {
-    if (s.zone === 'alley') return 3.85;
+    if (s.zone === 'alley') return 5.2;
     if (isSingle || s.surface === 'grass') return 2.55;
     if (isLoop) return 3.6;
     return isSpine ? 7.2 : network ? 6.8 : 7.6;
@@ -5282,7 +5142,7 @@ export async function buildSharedWorldAsync(
       const wx = smp.pos.x + smp.right.x * lat + smp.forward.x * (rng() - 0.5) * 1.4;
       const wz = smp.pos.z + smp.right.z * lat + smp.forward.z * (rng() - 0.5) * 1.4;
       if (wx > -466 && wx < -430 && wz > -1093 && wz < -955) continue;
-      const wy = smp.surface === 'grass' ? smp.pos.y - 0.12 : smp.basePos.y - 0.068;
+      const wy = smp.surface === 'grass' ? smp.pos.y - 0.148 : smp.basePos.y - 0.098;
       const sc = smp.surface === 'grass' ? 0.75 + rng() * 0.95 : 0.35 + rng() * 0.42;
       for (const rot of [rng() * Math.PI, rng() * Math.PI + Math.PI * 0.5]) {
         dummy.position.set(wx, wy, wz);
@@ -5655,7 +5515,7 @@ export async function buildSharedWorldAsync(
     if (Math.hypot(x - 1520, z - 1344) < 30) return true;
     if (Math.hypot(x - VILLAGE_CENTER.pondX, z - VILLAGE_CENTER.pondZ) < VILLAGE_CENTER.pondR + 10) return true;
     // Reserve narrow market alley (route №9) & 4 layover turnaround loops from random large buildings
-    if (x > -1065 && x < -495 && z > -480 && z < -250) return true;
+    if (x > -1065 && x < -495 && z > -490 && z < -245) return true;
     for (const [lx, lz] of [[-560, -780], [560, -780], [-560, 780], [560, 780]]) {
       if (Math.hypot(x - lx, z - lz) < 46) return true;
     }
@@ -6282,7 +6142,7 @@ export async function buildSharedWorldAsync(
     // Enamel/painted wooden stop-name signboard showing ALL routes serving this shared stop!
     const signTex = makeSignTexture(
       stop.name,
-      isForestStop ? `ЛЕСНАЯ ПЛАТФОРМА · ${routeNumsLabel}` : `ОСТАНОВКА · ${routeNumsLabel}`,
+      routeNumsLabel,
       isForestStop ? '#243c24' : '#1c424c',
       '#f2e6c9',
       isForestStop ? '#88a862' : '#c99f4d',
@@ -6573,7 +6433,7 @@ export async function buildSharedWorldAsync(
         targetStop.markerMat.color.set(stopServed ? '#55d67e' : inStopZone ? '#5ae37a' : '#f5b841');
       }
 
-      // Animate physical switch blades (остряки) & glowing 2/3-aspect 3D direction lanterns
+      // Animate physical switch blades (остряки)
       for (const sw of switches) {
         if (sw.netSwitch) {
           const ns = sw.netSwitch;
@@ -6581,27 +6441,12 @@ export async function buildSharedWorldAsync(
           ns.bladeAngle = THREE.MathUtils.lerp(ns.bladeAngle, active.bladeAngleRad, Math.min(1, dt * 11));
           sw.bladeLeft.rotation.y = -ns.bladeAngle;
           sw.bladeRight.rotation.y = -ns.bladeAngle;
-          if (sw.leftMat) sw.leftMat.color.set(active.turnSide === -1 ? '#ffbe30' : '#262014');
-          sw.straightMat.color.set(active.turnSide === 0 ? '#b8ffd8' : '#1b2b23');
-          if (sw.rightMat) sw.rightMat.color.set(active.turnSide === 1 ? '#ffbe30' : '#262014');
-          if (sw.branchPlates) {
-            for (let bi = 0; bi < sw.branchPlates.length; bi++) {
-              sw.branchPlates[bi].visible = bi === ns.selectedIndex;
-            }
-          }
         } else if (sw.link) {
           const target = sw.link.diverging ? 1 : 0;
           sw.link.bladeProgress = THREE.MathUtils.lerp(sw.link.bladeProgress, target, Math.min(1, dt * 10));
           const throwAng = sw.link.bladeProgress * sw.link.turnSide * 0.048;
           sw.bladeLeft.rotation.y = -throwAng;
           sw.bladeRight.rotation.y = -throwAng;
-          if (sw.link.diverging) {
-            sw.straightMat.color.set('#1f2e26');
-            sw.divertMat.color.set('#ffbb2e');
-          } else {
-            sw.straightMat.color.set('#e6fff2');
-            sw.divertMat.color.set('#332008');
-          }
         }
       }
 

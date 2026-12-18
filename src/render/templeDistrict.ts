@@ -449,7 +449,7 @@ export function buildTempleMountainAndShrine(
     shrine.add(bead);
   }
   // Temple sign plaque above gate
-  const signTex = makeSignTexture('СУРЬЯ-МАНДИР', 'SURYA MANDIR · ХРАМ СОЛНЦА', '#4a1b0e', '#f5d996', '#c97a2b', 512, 128);
+  const signTex = makeSignTexture('СУРЬЯ-МАНДИР', '', '#4a1b0e', '#f5d996', '#c97a2b', 512, 128);
   extraTextures.push(signTex);
   const signMesh = new THREE.Mesh(
     new THREE.PlaneGeometry(6.8, 1.45),

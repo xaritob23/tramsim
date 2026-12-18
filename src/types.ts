@@ -387,7 +387,6 @@ export interface PlayerSimState {
   /** Seconds remaining before the next emergency dispatch for СВ-04 */
   incidentCooldown: number;
   /** True when СВ-04 is driving freely off-rail across the map in road-rail mode */
-  freeRoam: boolean;
   /** True while the player is pulling out of a drivable tram depot onto the active route */
   inDepot?: boolean;
   /** Display name of the current depot during pull-out */

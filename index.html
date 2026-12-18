@@ -15,7 +15,7 @@
           <div class="brand-badge">KTC · 1889</div>
           <div class="brand-titles">
             <h1>КАРНАПУР ТРАМ</h1>
-            <p>3D-симулятор · 7 маршрутов · шоссе · 3 моста · 3 депо</p>
+            <p>3D-симулятор трамвая · Карнапур</p>
           </div>
         </header>
 
@@ -24,13 +24,13 @@
           <div id="tram-list" class="card-list"></div>
         </section>
 
-        <section class="menu-section">
-          <div class="section-label">Маршрут · 7 сквозных линий</div>
+        <section class="menu-section" id="menu-route-section">
+          <div class="section-label">Маршрут</div>
           <div id="route-list" class="card-list"></div>
         </section>
 
         <section class="menu-section">
-          <div class="section-label">Конечная / точка старта</div>
+          <div class="section-label" id="menu-start-label">Конечная / точка старта</div>
           <div id="menu-start-point" class="start-point-grid"></div>
         </section>
 
@@ -249,7 +249,6 @@
           <kbd>Мышь</kbd><span>Обзор и зум колёсиком</span>
           <kbd>T / Z</kbd><span>СВ-04: Вышка КС / Шлифовка рельсов</span>
           <kbd>Q / O</kbd><span>СВ-04: Маячки / Прожектор вышки</span>
-          <kbd>N</kbd><span>СВ-04: Свободный ход по карте (WASD) / на рельсы</span>
           <kbd>I / F1</kbd><span>Скрыть или вернуть интерфейс (GUI)</span>
           <kbd>M / U</kbd><span>Погода / Звук</span>
           <kbd>Esc</kbd><span>Пауза / Сменить вагон</span>
@@ -268,7 +267,6 @@
         </div>
         <div class="door-pills hidden" id="hud-door-pills" aria-label="Двери по отдельности"></div>
         <div class="service-strip hidden" id="service-strip">
-          <button id="srv-free" class="sys-btn srv-btn" type="button" title="Свободный съезд с рельсов / возврат на путь (N / Т)"><kbd>N</kbd><span>Своб. ход</span></button>
           <button id="srv-tower" class="sys-btn srv-btn" type="button"><kbd>T</kbd><span>Вышка</span></button>
           <button id="srv-grinder" class="sys-btn srv-btn" type="button"><kbd>Z</kbd><span>Шлифовка</span></button>
           <button id="srv-beacons" class="sys-btn srv-btn" type="button"><kbd>Q</kbd><span>Маячки</span></button>

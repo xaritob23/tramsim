@@ -15,10 +15,7 @@ import { TramPhysics } from './sim/physics';
 import {
   CANAL_BRIDGE,
   FOREST_LAKE,
-  getCanalElevation,
   getForestElevation,
-  getMainBridgeElevation,
-  isNearRiverBridgeZ,
   MAIN_BRIDGE,
   RIVER_BRIDGE_ZS,
   ROUTE_ORDER,
@@ -55,7 +52,6 @@ import {
   ServicePoseOptions,
   TramRig,
   updateTramPose,
-  updateTramPoseFree,
 } from './render/tramBuilder';
 import {
   createWeatherSystem,
@@ -169,15 +165,7 @@ class KarnapurTramSim {
   private freeCamSpeed = 24;
   private freeCamFov = 62;
   private hudHidden = false;
-  private freeX = 0;
-  private freeY = 0;
-  private freeZ = 0;
-  private freeYaw = 0;
-  private freePitch = 0;
-  private freeRoll = 0;
-  private freeSteer = 0;
-  private freeSpeed = 0;
-  private _freeWorldPos = new THREE.Vector3();
+  private selectedServiceDepot: 'depot_west' | 'depot_east' | 'depot_north' = 'depot_west';
   private reverseMergeChoice = new Map<string, number>();
   private smoothCamPos = new THREE.Vector3();
   private smoothCamLook = new THREE.Vector3();
@@ -243,7 +231,9 @@ class KarnapurTramSim {
       onSelectTram: (id) => {
         this.audio.unlock();
         if (this.selectedTram === id) return;
+        const wasService = Boolean(TRAM_SPECS[this.selectedTram].isService);
         this.selectedTram = id;
+        const nowService = Boolean(TRAM_SPECS[id].isService);
         this.previewDoorsOpen = false;
         this.previewDoorProgress = 0;
         this.previewDoorProgresses = [];
@@ -251,8 +241,15 @@ class KarnapurTramSim {
         this.previewDoorClosing = [];
         this.previewDoorWarning = 0;
         this.ui.setPreviewDoorsOpen(false);
+        if (nowService) {
+          this.selectedRoute = this.getServiceDepotRoute(this.selectedServiceDepot);
+          this.selectedStartPoint = 'depot';
+        }
         this.rebuildPreviewTram();
-        if (this.world && this.mainTrack) this.rebuildPlayerTram();
+        if (this.world && this.mainTrack) {
+          if (wasService !== nowService) this.activateRoute();
+          else this.rebuildPlayerTram();
+        }
         this.syncMenuUI();
         this.ui.syncLiveryEditor(this.selectedTram, this.getEffectiveLivery(this.selectedTram));
       },
@@ -269,6 +266,16 @@ class KarnapurTramSim {
       },
       onSelectStartPoint: (spId) => {
         this.audio.unlock();
+        if (TRAM_SPECS[this.selectedTram].isService) {
+          if (spId === 'depot_west' || spId === 'depot_east' || spId === 'depot_north') {
+            this.selectedServiceDepot = spId;
+            this.selectedRoute = this.getServiceDepotRoute(spId);
+            this.selectedStartPoint = 'depot';
+            if (this.world && this.routeBundles.has(this.selectedRoute)) this.activateRoute();
+            this.syncMenuUI();
+          }
+          return;
+        }
         const resolved = this.resolveStartPointId(this.selectedRoute, spId);
         if (this.selectedStartPoint === resolved) return;
         this.selectedStartPoint = resolved;
@@ -315,7 +322,6 @@ class KarnapurTramSim {
       onToggleGrinder: () => this.toggleGrinder(),
       onToggleBeacons: () => this.toggleBeacons(),
       onToggleFloodlight: () => this.toggleFloodlight(),
-      onToggleFreeDrive: () => this.toggleFreeDrive(),
       onToggleHud: () => this.toggleHud(),
       onToggleSwitch: () => this.toggleNearestSwitch(),
       onLiveryChange: (livery: TramLivery | null) => {
@@ -378,7 +384,6 @@ class KarnapurTramSim {
       onToggleGrinder: () => this.toggleGrinder(),
       onToggleBeacons: () => this.toggleBeacons(),
       onToggleFloodlight: () => this.toggleFloodlight(),
-      onToggleFreeDrive: () => this.toggleFreeDrive(),
       onToggleSwitch: () => this.toggleNearestSwitch(),
     });
 
@@ -499,7 +504,6 @@ class KarnapurTramSim {
       toggleFloodlight: () => this.toggleFloodlight(),
       toggleSwitch: () => this.toggleNearestSwitch(),
       toggleHud: () => this.toggleHud(),
-      toggleFreeDrive: () => this.toggleFreeDrive(),
       setHeadlightMode: (m: HeadlightMode) => {
         if (!this.state) return;
         this.state.headlightMode = m;
@@ -583,7 +587,14 @@ class KarnapurTramSim {
     const route = ROUTE_SPECS[this.selectedRoute];
     const routeLabel = route.name.split('—').pop()?.trim().toUpperCase() ?? 'КОЛЬЦО';
     const custom = this.activeLiveryMap[this.selectedTram];
-    this.previewRig = buildTram(spec, this.tex, route.number, routeLabel, true, custom);
+    this.previewRig = buildTram(
+      spec,
+      this.tex,
+      spec.isService ? '' : route.number,
+      spec.isService ? 'СЛУЖЕБНЫЙ' : routeLabel,
+      true,
+      custom
+    );
     this.previewWorld.scene.add(this.previewRig.root);
     if (this.previewDoorProgresses.length !== spec.doorCount) {
       this.previewDoorProgresses = Array.from({ length: spec.doorCount }, () =>
@@ -713,29 +724,40 @@ class KarnapurTramSim {
     return pts.find((p) => p.id === this.selectedStartPoint) ?? pts[0] ?? null;
   }
 
+  private getServiceDepotRoute(depotId: 'depot_west' | 'depot_east' | 'depot_north'): RouteId {
+    if (depotId === 'depot_east') return 'route1';
+    if (depotId === 'depot_north') return 'route18';
+    return 'route4';
+  }
+
   private syncMenuUI(): void {
+    const isService = Boolean(TRAM_SPECS[this.selectedTram].isService);
     this.ui.syncMenuSelection(
       this.selectedTram,
       this.selectedRoute,
       this.weather.current,
-      this.selectedStartPoint
+      isService ? this.selectedServiceDepot : this.selectedStartPoint
     );
   }
 
   /** Instantaneously switch active route inside the unified city map (depot pull-out or chosen terminus) */
   private activateRoute(): void {
+    const isService = Boolean(TRAM_SPECS[this.selectedTram].isService);
+    if (isService) {
+      this.selectedRoute = this.getServiceDepotRoute(this.selectedServiceDepot);
+      this.selectedStartPoint = 'depot';
+    }
     const bundle = this.routeBundles.get(this.selectedRoute);
     if (!bundle) return;
     this.activeTurnout = null;
     this.releaseActiveDepot();
-    this.input.setFreeDriveMode(false);
     this.network?.alignSwitchesForRoute(this.selectedRoute, true);
-    this.traffic?.setPlayerRoute(this.selectedRoute);
+    this.traffic?.setPlayerRoute(isService ? null : this.selectedRoute);
 
     this.selectedStartPoint = this.resolveStartPointId(this.selectedRoute, this.selectedStartPoint);
     const startPt = this.getSelectedStartPoint(this.selectedRoute);
     const wantsTerminus = Boolean(
-      startPt && startPt.kind === 'terminus' && startPt.stopId && bundle.spec.stops.some((s) => s.id === startPt.stopId)
+      !isService && startPt && startPt.kind === 'terminus' && startPt.stopId && bundle.spec.stops.some((s) => s.id === startPt.stopId)
     );
 
     if (!wantsTerminus) {
@@ -752,7 +774,7 @@ class KarnapurTramSim {
     }
 
     this.mainTrack = this.activeDepot ? this.activeDepot.exit.track : bundle.mainTrack;
-    this.ui.setMinimapActiveRoute(bundle.spec);
+    this.ui.setMinimapActiveRoute(isService ? null : bundle.spec);
     this.rebuildPlayerTram();
     if (this.activeDepot) {
       this.chaseYaw = 0;
@@ -775,7 +797,14 @@ class KarnapurTramSim {
     const routeLabel = route.name.split('—').pop()?.trim().toUpperCase() ?? 'КОЛЬЦО';
 
     const custom = this.activeLiveryMap[this.selectedTram];
-    this.playerRig = buildTram(spec, this.tex, route.number, routeLabel, true, custom);
+    this.playerRig = buildTram(
+      spec,
+      this.tex,
+      spec.isService ? '' : route.number,
+      spec.isService ? 'СЛУЖЕБНЫЙ' : routeLabel,
+      true,
+      custom
+    );
     this.scene.add(this.playerRig.root);
 
     const depot = this.activeDepot;
@@ -793,7 +822,7 @@ class KarnapurTramSim {
       this.physics.setAlert(
         this.state,
         spec.isService
-          ? `${depot.exit.depotName} · Выезд на №${route.number} (W — ход, N — свободный ход по карте)`
+          ? `${depot.exit.depotName} · Выезд на сеть (W — ход, Y — стрелки)`
           : `${depot.exit.depotName} · Выведите вагон на маршрут №${route.number} (${depot.exit.directionLabel}) · W — ход`,
         'info',
         5.5,
@@ -816,7 +845,7 @@ class KarnapurTramSim {
         this.physics.setAlert(
           this.state,
           spec.isService
-            ? `Конечная «${startPt.label}» · Маршрут №${route.number} (W — ход, N — свободный ход)`
+            ? `«${startPt.label}» · W — ход, Y — стрелки`
             : `Конечная «${startPt.label}» · Маршрут №${route.number} · W — ход`,
           'info',
           5.0,
@@ -824,7 +853,6 @@ class KarnapurTramSim {
         );
       }
     }
-    this.input.setFreeDriveMode(false);
     this.audio.setProfile(spec.soundProfile);
 
     // Default chase distance scales gracefully with consist length (11m vs 23.6m СМЕ!)
@@ -868,7 +896,7 @@ class KarnapurTramSim {
     o.repairType = this.state?.repairType ?? null;
     o.conesDeployed = this.state?.conesDeployed ?? false;
     o.simTime = this.simTime;
-    o.pantoPos = this.state ? (this.state.freeRoam ? 0 : this.state.pantographPos) : 1.0;
+    o.pantoPos = this.state ? this.state.pantographPos : 1.0;
     o.pantoBounceM = this.state ? this.state.pantographBounceM : 0;
     o.pantoContact = this.state ? this.state.pantographContact : true;
     o.pantoDewired = this.state ? Boolean(this.state.pantographDewired) : false;
@@ -933,8 +961,6 @@ class KarnapurTramSim {
     this.mode = 'menu';
     this.audio.silenceAll(0.04);
     this.input.setFreeCamMode(false);
-    this.input.setFreeDriveMode(false);
-    if (this.state) this.state.freeRoam = false;
     this.input.setActive(false);
     this.ui.setMode('menu');
     this.startCam = this.camMode === 'cab' ? 'cab' : 'chase';
@@ -974,294 +1000,6 @@ class KarnapurTramSim {
   private toggleHud(): void {
     this.hudHidden = !this.hudHidden;
     this.ui.setHudHidden(this.hudHidden);
-  }
-
-  private sampleGroundY(x: number, z: number): number {
-    if (
-      isNearRiverBridgeZ(z, MAIN_BRIDGE.deckWidth * 0.5 + 2.5) &&
-      Math.abs(x) <= MAIN_BRIDGE.rampStartX + 4
-    ) {
-      return getMainBridgeElevation(x);
-    }
-    if (
-      Math.abs(x - CANAL_BRIDGE.centerX) <= 10.5 &&
-      Math.abs(z - CANAL_BRIDGE.centerZ) <= CANAL_BRIDGE.rampStartZ + 4
-    ) {
-      return getCanalElevation(z);
-    }
-    return getForestElevation(x, z);
-  }
-
-  private toggleFreeDrive(): void {
-    if (this.mode !== 'playing' || !this.state || !this.physics || !this.playerRig) return;
-    const spec = TRAM_SPECS[this.selectedTram];
-    if (!spec.isService) {
-      this.physics.setAlert(this.state, 'Свободный ход по карте доступен на служебном СВ-04', 'info', 2.2, true);
-      return;
-    }
-    this.audio.unlock();
-
-    if (!this.state.freeRoam) {
-      if (this.activeTurnout) {
-        this.activeTurnout.edge.spline.bridgeFrom = undefined;
-        this.activeTurnout.edge.spline.bridgeTo = undefined;
-        const b = this.routeBundles.get(this.selectedRoute);
-        if (b) this.mainTrack = b.mainTrack;
-        this.activeTurnout = null;
-      }
-      if (this.activeDepot) {
-        this.mainTrack = this.activeDepot.bundle.mainTrack;
-        this.releaseActiveDepot();
-        this.state.inDepot = false;
-        this.state.depotName = undefined;
-      }
-      const center = getTramCenterWorld(this.playerRig, this._vA);
-      const fwd = this.state.headSample.forward;
-      this.freeX = center.x;
-      this.freeZ = center.z;
-      this.freeY = Math.max(center.y, this.sampleGroundY(center.x, center.z));
-      this.freeYaw = Math.atan2(-fwd.x, -fwd.z);
-      this.freePitch = 0;
-      this.freeRoll = 0;
-      this.freeSteer = 0;
-      this.freeSpeed = THREE.MathUtils.clamp(this.state.speedMs, -8, 12);
-      this.state.freeRoam = true;
-      this.state.grinderOn = false;
-      this.state.grindingActive = false;
-      this.state.notch = 0;
-      this.state.activeConnectorId = null;
-      this.state.upcomingSwitch = null;
-      this.state.redSignalDist = -1;
-      this.input.setFreeDriveMode(true);
-      this.audio.playNotchClick(true);
-      this.physics.setAlert(
-        this.state,
-        'Свободный ход СВ-04 · WASD — езда по карте, Space — тормоз, N — на рельсы',
-        'good',
-        3.6,
-        true
-      );
-      this.hudAccum = 1;
-      return;
-    }
-
-    const myFx = -Math.sin(this.freeYaw);
-    const myFz = -Math.cos(this.freeYaw);
-    let bestRoute: RouteId = this.selectedRoute;
-    let bestS = this.state.headS;
-    let bestScore = Infinity;
-    let bestDist = Infinity;
-    for (const rid of ROUTE_ORDER) {
-      const bundle = this.routeBundles.get(rid);
-      if (!bundle) continue;
-      const tr = bundle.mainTrack;
-      for (let i = 0; i < tr.count; i += 2) {
-        const smp = tr.samples[i];
-        const dx = smp.basePos.x - this.freeX;
-        const dz = smp.basePos.z - this.freeZ;
-        const d2 = dx * dx + dz * dz;
-        if (d2 > bestScore + 400) continue;
-        const dot = smp.forward.x * myFx + smp.forward.z * myFz;
-        const headingPenalty = dot < 0 ? 140 : (1 - dot) * 32;
-        const score = d2 + headingPenalty;
-        if (score < bestScore) {
-          bestScore = score;
-          bestDist = Math.sqrt(d2);
-          bestRoute = rid;
-          bestS = smp.s;
-        }
-      }
-    }
-    const destBundle = this.routeBundles.get(bestRoute);
-    if (!destBundle) return;
-    this.selectedRoute = bestRoute;
-    this.mainTrack = destBundle.mainTrack;
-    this.activeTurnout = null;
-    this.network?.alignSwitchesForRoute(bestRoute, false);
-    this.ui.setMinimapActiveRoute(destBundle.spec);
-    this.state.freeRoam = false;
-    this.state.pantographTarget = true;
-    this.state.pantographPos = 0.05;
-    this.state.pantographVel = 0;
-    this.state.pantographContact = false;
-    this.state.speedMs = 0;
-    this.state.notch = 0;
-    this.state.reverser = 1;
-    this.input.setFreeDriveMode(false);
-    this.physics.setActiveTrack(destBundle.mainTrack, spec, bestS, destBundle.spec, this.state);
-    this.audio.playJointClack(0.95, 2.0, true);
-    this.physics.setAlert(
-      this.state,
-      'Возврат на рельсы · маршрут №' + destBundle.spec.number + ' (' + Math.round(bestDist) + ' м)',
-      'info',
-      2.6,
-      true
-    );
-    this.hudAccum = 1;
-  }
-
-  private stepFreeDrive(dt: number): void {
-    if (!this.state) return;
-    const cdt = Math.min(0.05, Math.max(0.0001, dt));
-    const keys = this.input.keysDown;
-    const driving = this.camMode !== 'free';
-    const up = driving && (keys.has('KeyW') || keys.has('ArrowUp'));
-    const down = driving && (keys.has('KeyS') || keys.has('ArrowDown'));
-    const left = driving && (keys.has('KeyA') || keys.has('ArrowLeft'));
-    const right = driving && (keys.has('KeyD') || keys.has('ArrowRight'));
-    const brake = driving && keys.has('Space');
-
-    const maxSteer = 0.56;
-    const steerTarget = left && !right ? maxSteer : right && !left ? -maxSteer : 0;
-    const steerRate = steerTarget !== 0 ? 2.8 : 4.2;
-    this.freeSteer = THREE.MathUtils.lerp(this.freeSteer, steerTarget, Math.min(1, cdt * steerRate * 2.2));
-
-    const towerRaised = this.state.towerProgress > 0.08;
-    const maxFwd = (towerRaised ? 14 : 52) / 3.6;
-    const maxRev = (towerRaised ? 10 : 34) / 3.6;
-    const doorsOpen = this.state.doorProgress > 0.05;
-
-    if (brake) {
-      const dec = 8.4 * cdt;
-      this.freeSpeed = Math.abs(this.freeSpeed) <= dec ? 0 : this.freeSpeed - Math.sign(this.freeSpeed) * dec;
-    } else if (up && !down && !doorsOpen) {
-      this.freeSpeed += (this.freeSpeed < 0 ? 6.8 : 3.6) * cdt;
-    } else if (down && !up && !doorsOpen) {
-      this.freeSpeed -= (this.freeSpeed > 0 ? 6.8 : 2.9) * cdt;
-    } else {
-      const drag = 1.9 * cdt;
-      this.freeSpeed = Math.abs(this.freeSpeed) <= drag ? 0 : this.freeSpeed - Math.sign(this.freeSpeed) * drag;
-    }
-    this.freeSpeed = THREE.MathUtils.clamp(this.freeSpeed, -maxRev, maxFwd);
-
-    const prevYaw = this.freeYaw;
-    const wheelbase = 6.6;
-    if (Math.abs(this.freeSpeed) > 0.05) {
-      this.freeYaw += (this.freeSpeed / wheelbase) * Math.tan(this.freeSteer) * cdt;
-    }
-    const fx = -Math.sin(this.freeYaw);
-    const fz = -Math.cos(this.freeYaw);
-    let nx = THREE.MathUtils.clamp(this.freeX + fx * this.freeSpeed * cdt, -2850, 3150);
-    let nz = THREE.MathUtils.clamp(this.freeZ + fz * this.freeSpeed * cdt, -1850, 1950);
-
-    const brHalf = MAIN_BRIDGE.deckWidth * 0.5 - 1.4;
-    let nearestBz: number = RIVER_BRIDGE_ZS[0];
-    let minBzDist = Math.abs(this.freeZ - nearestBz);
-    for (let i = 1; i < RIVER_BRIDGE_ZS.length; i++) {
-      const d = Math.abs(this.freeZ - RIVER_BRIDGE_ZS[i]);
-      if (d < minBzDist) {
-        minBzDist = d;
-        nearestBz = RIVER_BRIDGE_ZS[i];
-      }
-    }
-    const onRiverBridge = minBzDist <= brHalf + 0.2 && Math.abs(this.freeX) <= MAIN_BRIDGE.riverHalfWidth + 14;
-    if (Math.abs(nx) < MAIN_BRIDGE.riverHalfWidth + 6.5 && !isNearRiverBridgeZ(nz, brHalf)) {
-      if (onRiverBridge) {
-        nz = nearestBz + Math.sign(nz - nearestBz || 1) * brHalf;
-      } else {
-        nx = Math.sign(this.freeX || 1) * (MAIN_BRIDGE.riverHalfWidth + 6.5);
-        this.freeSpeed *= 0.65;
-      }
-    }
-    const onCanalBridge = Math.abs(this.freeX - CANAL_BRIDGE.centerX) <= 7.2 && Math.abs(this.freeZ - CANAL_BRIDGE.centerZ) <= CANAL_BRIDGE.canalHalfWidth + 10;
-    if (
-      nx > CANAL_BRIDGE.canalStartX - 2 &&
-      Math.abs(nz - CANAL_BRIDGE.centerZ) < CANAL_BRIDGE.canalHalfWidth + 3.2 &&
-      Math.abs(nx - CANAL_BRIDGE.centerX) > 7.0
-    ) {
-      if (onCanalBridge) {
-        nx = CANAL_BRIDGE.centerX + Math.sign(nx - CANAL_BRIDGE.centerX) * 7.0;
-      } else {
-        nz = CANAL_BRIDGE.centerZ + Math.sign(this.freeZ - CANAL_BRIDGE.centerZ || 1) * (CANAL_BRIDGE.canalHalfWidth + 3.2);
-        this.freeSpeed *= 0.65;
-      }
-    }
-    for (const [wx, wz, wr] of [
-      [FOREST_LAKE.centerX, FOREST_LAKE.centerZ, FOREST_LAKE.radius + 3.5],
-      [WORLD_LANDMARKS.westPondX, 0, 22.5],
-    ] as const) {
-      const dx = nx - wx;
-      const dz = nz - wz;
-      const d = Math.hypot(dx, dz);
-      if (d < wr && d > 1e-4) {
-        nx = wx + (dx / d) * wr;
-        nz = wz + (dz / d) * wr;
-        this.freeSpeed *= 0.72;
-      }
-    }
-    const obstacles = this.world?.obstacles;
-    if (obstacles) {
-      const tramR = 2.6;
-      for (let i = 0; i < obstacles.length; i++) {
-        const ob = obstacles[i];
-        const minR = ob.r + tramR;
-        const dx = nx - ob.x;
-        const dz = nz - ob.z;
-        const d2 = dx * dx + dz * dz;
-        if (d2 < minR * minR && d2 > 1e-4) {
-          const d = Math.sqrt(d2);
-          nx = ob.x + (dx / d) * minR;
-          nz = ob.z + (dz / d) * minR;
-          this.freeSpeed *= 0.78;
-        }
-      }
-    }
-
-    const stepDist = Math.hypot(nx - this.freeX, nz - this.freeZ);
-    this.freeX = nx;
-    this.freeZ = nz;
-    this.freeY = this.sampleGroundY(nx, nz);
-
-    const yAhead = this.sampleGroundY(nx + fx * 3.0, nz + fz * 3.0);
-    const yBack = this.sampleGroundY(nx - fx * 3.0, nz - fz * 3.0);
-    const targetPitch = Math.atan2(yAhead - yBack, 6.0);
-    this.freePitch = THREE.MathUtils.lerp(this.freePitch, targetPitch, Math.min(1, cdt * 7));
-    const yawRate = (this.freeYaw - prevYaw) / cdt;
-    const targetRoll = THREE.MathUtils.clamp(-yawRate * this.freeSpeed * 0.012, -0.065, 0.065);
-    this.freeRoll = THREE.MathUtils.lerp(this.freeRoll, targetRoll, Math.min(1, cdt * 6));
-
-    const towerDelta = this.state.towerTarget - this.state.towerProgress;
-    if (Math.abs(towerDelta) > 0.001) {
-      this.state.towerProgress = THREE.MathUtils.clamp(
-        this.state.towerProgress + Math.sign(towerDelta) * cdt * 0.48,
-        0,
-        1
-      );
-    }
-    this.state.grinderProgress = Math.max(0, this.state.grinderProgress - cdt * 0.9);
-    for (let i = 0; i < this.state.doorCount; i++) {
-      const tgt = this.state.doorTargets[i] ? 1 : 0;
-      const cur = this.state.doorProgresses[i] ?? 0;
-      this.state.doorProgresses[i] = THREE.MathUtils.clamp(cur + Math.sign(tgt - cur) * cdt * 0.85, 0, 1);
-    }
-    this.state.doorProgress = this.state.doorProgresses[0] ?? 0;
-    this.state.doorState = this.state.doorProgress > 0.96 ? 'open' : this.state.doorProgress < 0.04 ? 'closed' : this.state.doorTargets[0] ? 'opening' : 'closing';
-    if (this.state.wipers) this.state.wiperPhase += cdt * 4.2;
-    this.state.bellPulse = Math.max(0, this.state.bellPulse - cdt * 3.5);
-    if (this.state.alert) {
-      this.state.alert.ttl -= cdt;
-      if (this.state.alert.ttl <= 0) this.state.alert = null;
-    }
-
-    this.state.speedMs = this.freeSpeed;
-    this.state.reverser = this.freeSpeed < -0.15 ? -1 : 1;
-    this.state.notch = brake ? -3 : up ? 3 : down ? -2 : 0;
-    this.state.motorLoad = THREE.MathUtils.clamp((Math.abs(this.freeSpeed) / maxFwd) * (up || down ? 0.9 : 0.25), 0, 1);
-    this.state.distanceM += stepDist;
-    this.state.squeal = 0;
-    this.state.joltIntensity = 0;
-    this.state.rollBounce = 0;
-    this.state.pitchBounce = 0;
-    this.state.overspeedKmh = 0;
-    this.state.towerSpeedCapped = towerRaised && Math.abs(this.freeSpeed) * 3.6 > 12.5 && (up || down);
-    this.state.conesDeployed = Math.abs(this.freeSpeed) < 0.45 && this.state.towerProgress > 0.5;
-    this.state.headSample.basePos.set(nx + fx * 5.9, this.freeY, nz + fz * 5.9);
-    this.state.headSample.pos.copy(this.state.headSample.basePos);
-    this.state.headSample.forward.set(fx, Math.sin(this.freePitch), fz).normalize();
-    this.state.headSample.right.set(Math.cos(this.freeYaw), 0, -Math.sin(this.freeYaw));
-    this.state.headSample.surface = nx < -790 ? 'grass' : Math.abs(nx) < MAIN_BRIDGE.bridgeHalfLen && Math.abs(nz) < 12 ? 'bridge' : 'asphalt';
-    this.state.headSample.speedLimit = towerRaised ? 14 : 50;
-    this._freeWorldPos.set(nx, this.freeY, nz);
   }
 
   private setWeather(id: WeatherId, instant = false): void {
@@ -1368,7 +1106,7 @@ class KarnapurTramSim {
   }
 
   private setNotch(n: number): void {
-    if (!this.state || !this.physics || this.state.freeRoam) return;
+    if (!this.state || !this.physics) return;
     const clamped = THREE.MathUtils.clamp(n, -4, 4);
     if (clamped === this.state.notch) return;
     if (clamped > 0 && this.state.doorProgress > 0.05) {
@@ -1575,10 +1313,6 @@ class KarnapurTramSim {
   private toggleNearestSwitch(): void {
     if (!this.state || !this.physics || !this.network) return;
     this.audio.unlock();
-    if (this.state.freeRoam) {
-      this.physics.setAlert(this.state, 'В свободном ходе стрелки не нужны — рулите A/D', 'info', 1.6, true);
-      return;
-    }
     const spec = TRAM_SPECS[this.selectedTram];
     if (spec.isService && (this.state.reverser === -1 || this.state.speedMs < -0.15) && !this.activeTurnout && !this.mainTrack?.isOpen) {
       const bundle = this.routeBundles.get(this.selectedRoute);
@@ -1594,7 +1328,7 @@ class KarnapurTramSim {
             this.audio.playNotchClick(true);
             this.physics.setAlert(
               this.state,
-              'Задняя стрелка ← ' + pick.edge.label + ' (№' + ROUTE_SPECS[pick.routeId].number + ')',
+              'Задняя стрелка ← ' + pick.edge.label,
               'info',
               2.2,
               true
@@ -1625,9 +1359,11 @@ class KarnapurTramSim {
     this.audio.playSwitchClunk(br.turnSide !== 0);
     const arrow = br.turnSide === 0 ? '↑ прямо' : br.turnSide < 0 ? '↰ налево' : '↱ направо';
     const nums = br.routes.map((r) => ROUTE_SPECS[r].number).join(', ');
-    const msg = isDivert
-      ? `Стрелка: ${arrow} → ${br.label} (№${nums})`
-      : `Стрелка: ${arrow} · по маршруту №${ROUTE_SPECS[this.selectedRoute].number}`;
+    const msg = spec.isService
+      ? `Стрелка: ${arrow} → ${br.label}`
+      : isDivert
+        ? `Стрелка: ${arrow} → ${br.label} (№${nums})`
+        : `Стрелка: ${arrow} · по маршруту №${ROUTE_SPECS[this.selectedRoute].number}`;
     this.physics.setAlert(this.state, msg, isDivert ? 'good' : 'info', 2.4, true);
     this.hudAccum = 1;
   }
@@ -1680,7 +1416,9 @@ class KarnapurTramSim {
       this.audio.playJointClack(0.9, Math.abs(this.state.speedMs), true);
       this.physics.setAlert(
         this.state,
-        `Вы выехали на маршрут №${bundle.spec.number} · ${bundle.spec.shortName}!`,
+        spec.isService
+          ? 'Выезд на сеть — переводите стрелки [Y] для любого направления'
+          : `Вы выехали на маршрут №${bundle.spec.number} · ${bundle.spec.shortName}!`,
         'good',
         3.6,
         true
@@ -1719,11 +1457,13 @@ class KarnapurTramSim {
         this.mainTrack = destBundle.mainTrack;
         this.state.activeConnectorId = null;
         this.physics.setActiveTrack(destBundle.mainTrack, spec, newHeadS, destBundle.spec, this.state);
-        this.ui.setMinimapActiveRoute(destBundle.spec);
+        this.ui.setMinimapActiveRoute(spec.isService ? null : destBundle.spec);
         this.syncMenuUI();
         this.physics.setAlert(
           this.state,
-          `Переход на маршрут №${destBundle.spec.number} · ${destBundle.spec.shortName}`,
+          spec.isService
+            ? `Линия: ${edge.label}`
+            : `Переход на маршрут №${destBundle.spec.number} · ${destBundle.spec.shortName}`,
           'good',
           3.0,
           true
@@ -1746,11 +1486,13 @@ class KarnapurTramSim {
         this.mainTrack = destBundle.mainTrack;
         this.state.activeConnectorId = null;
         this.physics.setActiveTrack(destBundle.mainTrack, spec, newHeadS, destBundle.spec, this.state);
-        this.ui.setMinimapActiveRoute(destBundle.spec);
+        this.ui.setMinimapActiveRoute(spec.isService ? null : destBundle.spec);
         this.syncMenuUI();
         this.physics.setAlert(
           this.state,
-          `Выход на маршрут №${destBundle.spec.number} · ${destBundle.spec.shortName}`,
+          spec.isService
+            ? `Линия: ${at.branch.label}`
+            : `Выход на маршрут №${destBundle.spec.number} · ${destBundle.spec.shortName}`,
           'good',
           3.0,
           true
@@ -1819,7 +1561,9 @@ class KarnapurTramSim {
                 this.state,
                 isLayover
                   ? `Кольцо ${arrow} ${branch.label} — можно остановиться и постоять`
-                  : `Стрелка ${arrow} ${branch.label} · на №${destBundle.spec.number}`,
+                  : spec.isService
+                    ? `Стрелка ${arrow} ${branch.label}`
+                    : `Стрелка ${arrow} ${branch.label} · на №${destBundle.spec.number}`,
                 isLayover ? 'good' : 'info',
                 isLayover ? 4.2 : 2.8,
                 true
@@ -1854,12 +1598,12 @@ class KarnapurTramSim {
                   const newHeadS = destBundle.mainTrack.wrapS(pick.endS + currRel);
                   this.selectedRoute = pick.routeId;
                   this.mainTrack = destBundle.mainTrack;
-                  this.ui.setMinimapActiveRoute(destBundle.spec);
+                  this.ui.setMinimapActiveRoute(null);
                   this.physics.setActiveTrack(destBundle.mainTrack, spec, newHeadS, destBundle.spec, this.state);
                   this.audio.playJointClack(0.9, this.state.speedMs, true);
                   this.physics.setAlert(
                     this.state,
-                    'Задний ход ← ' + pick.edge.label + ' (№' + destBundle.spec.number + ')',
+                    'Задний ход ← ' + pick.edge.label,
                     'info',
                     2.4,
                     true
@@ -1916,15 +1660,6 @@ class KarnapurTramSim {
   private togglePantograph(): void {
     if (!this.state || this.mode !== 'playing') return;
     this.audio.unlock();
-    if (this.state.freeRoam) {
-      this.state.alert = {
-        text: 'В свободном ходе токоприёмник сложен (N — вернуться на рельсы)',
-        kind: 'info',
-        ttl: 2.6,
-      };
-      this.hudAccum = 1;
-      return;
-    }
     if (this.state.pantographDewired) {
       const kmh = Math.abs(this.state.speedMs) * 3.6;
       if (kmh > 24) {
@@ -2204,14 +1939,7 @@ class KarnapurTramSim {
         this.spotDepotId = curDepotId;
         this.spotDir.copy(fwd).multiplyScalar(travelSign).setY(0).normalize();
 
-        if (this.state.freeRoam) {
-          const ahead = THREE.MathUtils.clamp(24 + absSpd * 1.25, 24, 44);
-          this.spotPos.set(
-            center.x + fwd.x * travelSign * ahead + right.x * this.spotSide * 6.0,
-            this.state.headSample.basePos.y + 1.9,
-            center.z + fwd.z * travelSign * ahead + right.z * this.spotSide * 6.0
-          );
-        } else if (this.activeDepot && this.state.headS < this.activeDepot.exit.gateS + 2) {
+        if (this.activeDepot && this.state.headS < this.activeDepot.exit.gateS + 2) {
           // Framed right outside the depot apron looking back toward the opening hall doors!
           const gateS = Math.min(this.mainTrack.totalLength - 4, this.activeDepot.exit.gateS + 14);
           const gs = this.mainTrack.sample(gateS);
@@ -2442,9 +2170,7 @@ class KarnapurTramSim {
       const spec = TRAM_SPECS[this.selectedTram];
       const route = ROUTE_SPECS[this.selectedRoute];
 
-      if (this.mode === 'playing' && this.state.freeRoam) {
-        this.stepFreeDrive(dt);
-      } else if (this.mode === 'playing') {
+      if (this.mode === 'playing') {
         const prevHeadS = this.state.headS;
         const sameAi =
           this.traffic && !this.activeTurnout && !this.activeDepot
@@ -2506,30 +2232,7 @@ class KarnapurTramSim {
       }
 
       // Pose player tram
-      if (this.playerRig && this.state.freeRoam) {
-        updateTramPoseFree(
-          this.playerRig,
-          this.freeX,
-          this.freeY,
-          this.freeZ,
-          this.freeYaw,
-          this.freePitch,
-          this.freeRoll,
-          this.freeSteer,
-          this.mode === 'playing' ? this.freeSpeed : 0,
-          this.state.doorProgresses,
-          this.state.headlightMode,
-          this.state.wiperPhase,
-          this.state.notch,
-          dt,
-          this.weather.darkness,
-          this.fillServiceOpts(),
-          this.state.passengers / Math.max(1, spec.capacity),
-          this.weather.wetness,
-          this.state.doorClosing,
-          this.state.doorWarningTimer
-        );
-      } else if (this.playerRig) {
+      if (this.playerRig) {
         updateTramPose(
           this.playerRig,
           this.mainTrack,
@@ -2572,11 +2275,7 @@ class KarnapurTramSim {
         this.state.headS,
         this.weather.darkness,
         this.camera.position,
-        this.state.freeRoam
-          ? this._freeWorldPos
-          : this.activeDepot
-            ? this.state.headSample.pos
-            : undefined
+        this.activeDepot ? this.state.headSample.pos : undefined
       );
 
       // Update camera BEFORE world chunk culling so flying in free camera streams chunks immediately!
@@ -2600,7 +2299,7 @@ class KarnapurTramSim {
         inZone,
         this.state.stopServed,
         this.camera.position,
-        this.state.freeRoam ? this._freeWorldPos : this.state.headSample.pos,
+        this.state.headSample.pos,
         this.traffic?.getAllAiTramWorldXZ()
       );
 
