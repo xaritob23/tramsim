@@ -82,33 +82,6 @@ export const TEMPLE_MOUNTAIN = {
   entryZ: -1968,
 } as const;
 
-/**
- * Temple overpass: the Route 14 return line (t_temple_exit, x ≈ -442) climbs over the western bend of cor_nw
- * (Route 1) at z ≈ -1005 instead of crossing it at ground level. Deck top at ~7.3 m, grade ramps at both ends.
- */
-export const TEMPLE_OVERPASS = {
-  x: -442.15,
-  zFork: -1085,
-  zDeckStart: -1012,
-  zDeckEnd: -984,
-  zHub: -814,
-  deckY: 7.3,
-} as const;
-
-/** Rail height above ground along the temple return line (t_temple_exit); 0 at the fork and at the NW hub */
-export function getTempleOverpassHeight(z: number): number {
-  const T = TEMPLE_OVERPASS;
-  if (z <= T.zFork || z >= T.zHub) return 0;
-  if (z < T.zDeckStart) return (T.deckY * (z - T.zFork)) / (T.zDeckStart - T.zFork);
-  if (z <= T.zDeckEnd) return T.deckY;
-  return (T.deckY * (T.zHub - z)) / (T.zHub - T.zDeckEnd);
-}
-
-/** True for samples of the temple return line that sit on the elevated overpass (heading south-bound toward the hub) */
-export function isTempleOverpassPoint(x: number, z: number, fz: number): boolean {
-  return Math.abs(x - TEMPLE_OVERPASS.x) <= 3 && fz > 0.5 && getTempleOverpassHeight(z) > 0.25;
-}
-
 /** Smooth mountain elevation for Route 14 ascent & summit plateau (0 across city/NW/cor_nw/river) */
 export function getTempleElevation(x: number, z: number): number {
   if (z >= -1080 || x >= -240) return 0;
@@ -350,10 +323,6 @@ export function classifyRoutePoint(
   }
   // Mountain temple single-track line (Route 14): shady forest ascent & summit temple plateau, 0 signals!
   if (routeId === 'route14') {
-    // Elevated temple overpass across the cor_nw bend: bridge rules (rigid 5.55 m wire, no street poles, no signals)
-    if (isTempleOverpassPoint(x, z, fz)) {
-      return { surface: 'bridge', zone: 'bridge', speedLimit: 22, wear: 0.9 };
-    }
     if (z > -1072) {
       return { surface: 'cobble', zone: 'colonial', speedLimit: 24, wear: 1.1 };
     }

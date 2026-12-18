@@ -12,7 +12,6 @@ import {
   NO_SIGNAL_ZONES,
   ROUTE_ORDER,
   ROUTE_SPECS,
-  TEMPLE_OVERPASS,
   VILLAGE_CENTER,
   WORLD_LANDMARKS,
 } from '../sim/routes';
@@ -1800,118 +1799,6 @@ function buildEarthRamp(
 }
 
 /** Low rusted iron plate-girder canal bridge for Route 36 */
-/**
- * Temple overpass structures for the Route 14 return line (t_temple_exit) over the cor_nw bend:
- * a concrete box deck under the rails, pier columns on the ramps and at the deck ends (never inside the
- * cor_nw roadway), and steel contact-wire masts on the deck edge at every pole anchor.
- */
-function buildTempleOverpass(root: THREE.Group, track: TrackSpline): void {
-  const DECK_TOP = -0.3;
-  const DECK_BOT = -1.05;
-  const DECK_HW = 2.0;
-  const MAST_LAT = -1.5;
-  const concreteMat = new THREE.MeshStandardMaterial({ color: '#8d8a84', roughness: 0.9, metalness: 0.02, side: THREE.DoubleSide });
-  const ironMat = new THREE.MeshStandardMaterial({ color: '#3e4246', roughness: 0.55, metalness: 0.6 });
-
-  const onDeck = (s: TrackSample): boolean => s.surface === 'bridge' && s.zone === 'bridge';
-  const at = (s: TrackSample, lat: number, dy: number): number[] => [
-    s.basePos.x + s.right.x * lat,
-    s.basePos.y + dy,
-    s.basePos.z + s.right.z * lat,
-  ];
-
-  // 1. Deck slab: top, underside and both edge walls as one continuous ribbon
-  const pos: number[] = [];
-  const quad = (a: number[], b: number[], c: number[], d: number[]): void => {
-    pos.push(...a, ...b, ...c, ...a, ...c, ...d);
-  };
-  const smps = track.samples;
-  for (let i = 0; i < smps.length - 1; i++) {
-    const a = smps[i];
-    const b = smps[i + 1];
-    if (!onDeck(a) || !onDeck(b)) continue;
-    quad(at(a, -DECK_HW, DECK_TOP), at(a, DECK_HW, DECK_TOP), at(b, DECK_HW, DECK_TOP), at(b, -DECK_HW, DECK_TOP));
-    quad(at(a, -DECK_HW, DECK_BOT), at(b, -DECK_HW, DECK_BOT), at(b, DECK_HW, DECK_BOT), at(a, DECK_HW, DECK_BOT));
-    quad(at(a, -DECK_HW, DECK_TOP), at(b, -DECK_HW, DECK_TOP), at(b, -DECK_HW, DECK_BOT), at(a, -DECK_HW, DECK_BOT));
-    quad(at(a, DECK_HW, DECK_TOP), at(a, DECK_HW, DECK_BOT), at(b, DECK_HW, DECK_BOT), at(b, DECK_HW, DECK_TOP));
-  }
-  if (pos.length > 0) {
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    geo.computeVertexNormals();
-    const deck = new THREE.Mesh(geo, concreteMat);
-    deck.name = 'temple_overpass_deck';
-    deck.castShadow = true;
-    deck.receiveShadow = true;
-    root.add(deck);
-  }
-
-  // 2. Pier columns: ~14 m apart on the ramps, plus one at each deck end; none inside the flat span over cor_nw
-  const pierW = 0.9;
-  const pierStride = Math.max(1, Math.round(14 / Math.max(0.5, track.step)));
-  const pierGeo = new THREE.BoxGeometry(pierW, 1, pierW);
-  const addPier = (s: TrackSample, lat: number): void => {
-    const top = s.basePos.y + DECK_BOT + 0.05;
-    if (top < 0.6) return;
-    const p = at(s, lat, 0);
-    const m = new THREE.Mesh(pierGeo, concreteMat);
-    m.scale.set(1, top, 1);
-    m.position.set(p[0], top * 0.5, p[2]);
-    m.name = 'temple_overpass_pier';
-    m.castShadow = true;
-    m.receiveShadow = true;
-    root.add(m);
-  };
-  const inFlatSpan = (s: TrackSample): boolean => s.basePos.z > TEMPLE_OVERPASS.zDeckStart && s.basePos.z < TEMPLE_OVERPASS.zDeckEnd;
-  for (let i = 0; i < smps.length; i += pierStride) {
-    const s = smps[i];
-    if (!onDeck(s) || inFlatSpan(s)) continue;
-    addPier(s, -1.6);
-  }
-  // Deck ends (the flat span's pier pair sits at the western deck edge, clear of the cor_nw rails)
-  for (const z of [TEMPLE_OVERPASS.zDeckEnd, TEMPLE_OVERPASS.zDeckStart]) {
-    let best: TrackSample | null = null;
-    for (const s of smps) {
-      if (!onDeck(s)) continue;
-      if (!best || Math.abs(s.basePos.z - z) < Math.abs(best.basePos.z - z)) best = s;
-    }
-    if (best) addPier(best, -1.6);
-  }
-
-  // 3. Contact-wire masts on the deck edge at every pole anchor, with a cantilever out to the wire
-  const mastGeo = new THREE.CylinderGeometry(0.11, 0.15, 1, 8);
-  const armGeo = new THREE.BoxGeometry(1, 0.14, 0.14);
-  for (const ps of track.poleAnchorSs) {
-    const s = track.sample(ps);
-    if (!onDeck(s)) continue;
-    const mastBase = s.basePos.y + DECK_TOP;
-    const mastTop = s.wireY + 0.25;
-    const mp = at(s, MAST_LAT, 0);
-    const mast = new THREE.Mesh(mastGeo, ironMat);
-    mast.scale.set(1, mastTop - mastBase, 1);
-    mast.position.set(mp[0], (mastTop + mastBase) * 0.5, mp[2]);
-    mast.name = 'temple_overpass_mast';
-    mast.castShadow = true;
-    root.add(mast);
-
-    const from = new THREE.Vector3(mp[0], s.wireY + 0.12, mp[2]);
-    const to = new THREE.Vector3(
-      s.basePos.x + s.right.x * s.wireDx,
-      s.wireY,
-      s.basePos.z + s.right.z * s.wireDx
-    );
-    const dir = to.clone().sub(from);
-    const len = dir.length();
-    const arm = new THREE.Mesh(armGeo, ironMat);
-    arm.scale.set(len, 1, 1);
-    arm.position.copy(from).add(to).multiplyScalar(0.5);
-    arm.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), dir.normalize());
-    arm.name = 'temple_overpass_arm';
-    arm.castShadow = true;
-    root.add(arm);
-  }
-}
-
 function buildCanalBridge(
   root: THREE.Group,
   tex: TextureLibrary,
@@ -4945,7 +4832,7 @@ export async function buildSharedWorldAsync(
           6.0,
           2,
           false,
-          (s) => s.basePos.z < -955 || (item.id === 't_temple_exit' && s.surface === 'bridge'),
+          (s) => s.basePos.z < -955,
           false,
           isOpen
         );
@@ -4983,7 +4870,6 @@ export async function buildSharedWorldAsync(
         }
         buildAgedRails(root, appTrack, tex, rng, 1, true);
         buildCatenary(root, appTrack, tex, rng, 0, lampBulbMat, false, () => true, false, true);
-        if (item.id === 't_temple_exit') buildTempleOverpass(root, appTrack);
         continue;
       }
       const turnoutNoMsg = item.id === 't_NW_N_to_NW_E';
