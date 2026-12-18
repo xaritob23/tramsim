@@ -1612,8 +1612,16 @@ export function buildSharedTramNetwork(): TramNetwork {
       smp.zone = 'colonial';
       smp.speedLimit = smp.s < cfg.gateS + 4 ? 15 : 20;
       smp.wireY = WIRE_BASE_HEIGHT;
-      // Blend final 4 m smoothly into target edge's exact rail wear offset & wire height
+      smp.wireDx = 0;
       const rem = track.totalLength - smp.s;
+      // Blend final 14 m of catenary wire height/stagger gently into target line's worn catenary
+      if (rem < 14) {
+        const wy = 1 - rem / 14;
+        const wwy = wy * wy * (3 - 2 * wy);
+        smp.wireY = THREE.MathUtils.lerp(WIRE_BASE_HEIGHT, mergeSample.wireY, wwy);
+        smp.wireDx = THREE.MathUtils.lerp(0, mergeSample.wireDx, wwy);
+      }
+      // Blend final 4 m smoothly into target edge's exact rail wear offset
       if (rem < 4) {
         const w = 1 - rem / 4;
         const ww = w * w * (3 - 2 * w);
@@ -1621,7 +1629,6 @@ export function buildSharedTramNetwork(): TramNetwork {
           smp.basePos.clone().add(mergeSample.pos.clone().sub(mergeSample.basePos)),
           ww
         );
-        smp.wireY = THREE.MathUtils.lerp(WIRE_BASE_HEIGHT, mergeSample.wireY, ww);
       }
     }
     return {

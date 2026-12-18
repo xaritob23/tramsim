@@ -231,24 +231,40 @@ export class TramAudio {
     }
   }
 
+  /** Rapidly fade out every continuous driving & ambient channel (used when returning to depot menu or pausing) */
+  public silenceAll(fadeSec = 0.05): void {
+    if (!this.ctx || !this.unlocked) return;
+    const now = this.ctx.currentTime;
+    const nodes = [
+      this.motorGain,
+      this.mgGain,
+      this.rollGain,
+      this.bridgeGain,
+      this.squealGain,
+      this.brakeGain,
+      this.grinderGain,
+      this.rainGain,
+      this.cityGain,
+    ];
+    for (const g of nodes) {
+      if (!g) continue;
+      g.gain.cancelScheduledValues(now);
+      g.gain.setTargetAtTime(0, now, fadeSec);
+    }
+  }
+
   public update(state: PlayerSimState | null, weather: WeatherId, inMenu: boolean): void {
     if (!this.ctx || !this.unlocked || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
 
-    const rainTarget = weather === 'monsoon' ? (inMenu ? 0.08 : 0.14) : 0;
-    this.rainGain?.gain.setTargetAtTime(rainTarget, now, 0.25);
-    this.cityGain?.gain.setTargetAtTime(inMenu ? 0.025 : 0.045, now, 0.25);
-
     if (!state || inMenu) {
-      this.motorGain?.gain.setTargetAtTime(0, now, 0.15);
-      this.rollGain?.gain.setTargetAtTime(0, now, 0.15);
-      this.bridgeGain?.gain.setTargetAtTime(0, now, 0.15);
-      this.squealGain?.gain.setTargetAtTime(0, now, 0.1);
-      this.brakeGain?.gain.setTargetAtTime(0, now, 0.1);
-      this.grinderGain?.gain.setTargetAtTime(0, now, 0.1);
-      this.mgGain?.gain.setTargetAtTime(this.profile === 'service' ? 0.018 : 0, now, 0.2);
+      this.silenceAll(0.08);
       return;
     }
+
+    const rainTarget = weather === 'monsoon' ? 0.14 : 0;
+    this.rainGain?.gain.setTargetAtTime(rainTarget, now, 0.25);
+    this.cityGain?.gain.setTargetAtTime(0.045, now, 0.25);
 
     const speed = Math.abs(state.speedMs);
     const speedFrac = Math.min(1.4, speed / 12);

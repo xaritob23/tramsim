@@ -120,6 +120,139 @@ export class TrackSpline {
       rawPos[i] = curve.getPointAt(u);
     }
 
+    // Precompute weathered per-pole contact-wire height offsets, uneven stagger & slack span sag.
+    // Heights stay strictly piecewise-linear (taut straight chords!) between consecutive poles,
+    // while breaking sharply in height/stagger at each beat-up support — fading cleanly to 0 at
+    // bridges, turnouts, depots & open-edge junctions so all seams & frogs align to 0.00 mm.
+    const poleHash = (p: number, salt: number): number => {
+      const x = Math.sin((p + 1) * 127.1 + seed * 311.7 + salt * 74.7) * 43758.5453123;
+      return (x - Math.floor(x)) * 2 - 1; // [-1, 1]
+    };
+    const poleWireYOff = new Float32Array(this.poleCount + 1);
+    const poleWireDx = new Float32Array(this.poleCount + 1);
+    const spanWireSag = new Float32Array(this.poleCount);
+    const poleIsRigid = new Uint8Array(this.poleCount + 1);
+
+    for (let p = 0; p <= this.poleCount; p++) {
+      if (!isOpen && p === this.poleCount) continue;
+      const sP = Math.min(totalLength, p * this.poleSpacing);
+      const uP = totalLength > 1e-4 ? sP / totalLength : 0;
+      const idxP = Math.min(count - 1, Math.round(uP * (count - 1)));
+      const currP = rawPos[idxP];
+      const prevP = rawPos[isOpen ? Math.max(0, idxP - 1) : (idxP - 1 + count) % count];
+      const nextP = rawPos[isOpen ? Math.min(count - 1, idxP + 1) : (idxP + 1) % count];
+      const fx = nextP.x - prevP.x;
+      const fz = nextP.z - prevP.z;
+      const fl = Math.hypot(fx, fz) || 1;
+      const rawP = classifyRoutePoint(
+        options?.classifyRouteId ?? route.id,
+        currP.x,
+        currP.y,
+        currP.z,
+        uP,
+        (isReverse ? -fx : fx) / fl,
+        (isReverse ? -fz : fz) / fl
+      );
+      const isRigidCls = (c: { surface: string; zone: string }) =>
+        c.surface === 'bridge' || c.surface === 'canal_bridge' || c.zone === 'bridge' || c.zone === 'depot';
+      let rigid = isTurnout || isRigidCls(rawP);
+      if (!rigid) {
+        // Also lock poles immediately flanking a bridge/canal_bridge portal so the span entering the bridge is flat at 5.55 m
+        for (const ds of [-this.poleSpacing * 0.6, this.poleSpacing * 0.6]) {
+          const sN = isOpen ? THREE.MathUtils.clamp(sP + ds, 0, totalLength) : ((sP + ds) % totalLength + totalLength) % totalLength;
+          const uN = totalLength > 1e-4 ? sN / totalLength : 0;
+          const idxN = Math.min(count - 1, Math.round(uN * (count - 1)));
+          const cN = rawPos[idxN];
+          const clsN = classifyRoutePoint(options?.classifyRouteId ?? route.id, cN.x, cN.y, cN.z, uN, (isReverse ? -fx : fx) / fl, (isReverse ? -fz : fz) / fl);
+          if (isRigidCls(clsN)) { rigid = true; break; }
+        }
+      }
+      if (rigid) poleIsRigid[p] = 1;
+      const pEndFade = isOpen ? Math.min(1, sP / 28, (totalLength - sP) / 28) : 1;
+      if (rigid || pEndFade <= 0.001) {
+        poleWireYOff[p] = 0;
+        poleWireDx[p] = 0;
+        continue;
+      }
+
+      // Zone wear profile: old/neglected districts hang noticeably lower & jump more sharply from pole to pole
+      const z = options?.forceForest && currP.x < -630 ? 'forest' : rawP.zone;
+      let bias = -0.06;
+      let amp = 0.34;
+      let dxAmp = 0.21;
+      let dropChance = 0.16;
+      if (z === 'alley') {
+        bias = -0.34;
+        amp = 0.24;
+        dxAmp = 0.22;
+        dropChance = 0.22;
+      } else if (z === 'bazaar' || z === 'docks' || z === 'forest' || z === 'village' || z === 'canal') {
+        bias = -0.14;
+        amp = 0.42;
+        dxAmp = 0.25;
+        dropChance = 0.26;
+      } else if (z === 'esplanade' || z === 'highway') {
+        bias = 0.02;
+        amp = 0.26;
+        dxAmp = 0.18;
+        dropChance = 0.08;
+      }
+
+      // 50% broad neighborhood drift + 50% abrupt per-pole settlement/bad-repair jump
+      const wave =
+        Math.sin(p * 0.46 + seed * 1.9) * 0.65 +
+        Math.cos(p * 0.21 - seed * 0.7) * 0.35;
+      const jitter = poleHash(p, 1.3);
+      const dipRoll = poleHash(p, 4.9);
+      const suddenDip = dipRoll > 1 - dropChance * 2 ? -0.18 - (poleHash(p, 7.1) * 0.5 + 0.5) * 0.14 : 0;
+      const suddenLift = z !== 'alley' && dipRoll < -0.76 ? 0.14 + (poleHash(p, 8.3) * 0.5 + 0.5) * 0.14 : 0;
+      const rawOff = bias + (wave * 0.5 + jitter * 0.5) * amp + suddenDip + suddenLift;
+      // Keep well inside all 8 trams' roof/collector envelopes: [4.90 m .. 5.97 m] (alley capped <= 5.45 m under garlands)
+      const maxOff = z === 'alley' ? -0.10 : 0.42;
+      poleWireYOff[p] = THREE.MathUtils.clamp(rawOff, -0.65, maxOff) * pEndFade;
+
+      // Uneven alternating stagger (zigzag) + crooked pole drift so wire wanders realistically under pantograph pan
+      const alt = p % 2 === 0 ? 1 : -1;
+      const rawDx = alt * dxAmp * (0.48 + (poleHash(p, 2.7) * 0.5 + 0.5) * 0.52) + poleHash(p, 6.2) * 0.07;
+      poleWireDx[p] = THREE.MathUtils.clamp(rawDx, -0.26, 0.26) * pEndFade;
+    }
+
+    // Soften poles immediately adjacent to rigid bridges/turnouts and limit max adjacent-pole grade step to 0.48 m
+    for (let p = 0; p <= this.poleCount; p++) {
+      if (!isOpen && p === this.poleCount) continue;
+      const pPrev = isOpen ? Math.max(0, p - 1) : (p - 1 + this.poleCount) % this.poleCount;
+      const pNext = isOpen ? Math.min(this.poleCount, p + 1) : (p + 1) % this.poleCount;
+      if (!poleIsRigid[p] && (poleIsRigid[pPrev] || poleIsRigid[pNext])) {
+        poleWireYOff[p] *= 0.4;
+        poleWireDx[p] *= 0.4;
+      }
+    }
+    const maxStepY = 0.48;
+    for (let pass = 0; pass < 3; pass++) {
+      for (let p = 0; p < this.poleCount; p++) {
+        const pn = !isOpen && p + 1 === this.poleCount ? 0 : p + 1;
+        const diff = poleWireYOff[pn] - poleWireYOff[p];
+        if (Math.abs(diff) > maxStepY) {
+          const excess = (Math.abs(diff) - maxStepY) * 0.5 * Math.sign(diff);
+          if (!poleIsRigid[p] && !(isOpen && p === 0)) poleWireYOff[p] += excess;
+          if (!poleIsRigid[pn] && !(isOpen && pn === this.poleCount)) poleWireYOff[pn] -= excess;
+        }
+      }
+    }
+    if (!isOpen) {
+      poleWireYOff[this.poleCount] = poleWireYOff[0];
+      poleWireDx[this.poleCount] = poleWireDx[0];
+    }
+    for (let p = 0; p < this.poleCount; p++) {
+      if (isTurnout || poleIsRigid[p] || poleIsRigid[p + 1]) {
+        spanWireSag[p] = 0.014;
+      } else {
+        const r = poleHash(p, 9.4) * 0.5 + 0.5; // [0, 1]
+        // Most spans remain taut (3..5.5 cm); ~22% slack/worn spans droop noticeably (7.5..11.5 cm)
+        spanWireSag[p] = r > 0.78 ? 0.075 + ((r - 0.78) / 0.22) * 0.04 : 0.025 + r * 0.038;
+      }
+    }
+
     // Second pass: tangents, curvature, defects
     this.samples = new Array(count);
     for (let i = 0; i < count; i++) {
@@ -237,11 +370,13 @@ export class TrackSpline {
       const roughness = THREE.MathUtils.clamp(effWear / 2.2, 0.12, 1.0);
       const pitch = Math.asin(THREE.MathUtils.clamp(forward.y, -0.5, 0.5));
 
-      // Overhead wire sag between traction poles (tapers smoothly to match parent tracks at switch frogs!)
-      const poleFrac = (s % this.poleSpacing) / this.poleSpacing;
-      const sag = Math.sin(poleFrac * Math.PI) * 0.17 * (isOpen ? endFade : 1);
-      const wireJitter = periodicNoise(theta, seed + 31.1, [hBase * 2, hBase * 5]) * 0.05 * endFade;
-      const wireY = curr.y + WIRE_BASE_HEIGHT - sag + wireJitter;
+      // Piecewise-linear weathered contact wire between poles (uneven support heights + crooked stagger + worn slack sag)
+      const pIdx = Math.min(this.poleCount - 1, Math.floor(s / this.poleSpacing));
+      const poleFrac = THREE.MathUtils.clamp((s - pIdx * this.poleSpacing) / this.poleSpacing, 0, 1);
+      const yOff = THREE.MathUtils.lerp(poleWireYOff[pIdx], poleWireYOff[pIdx + 1], poleFrac);
+      const wireDx = THREE.MathUtils.lerp(poleWireDx[pIdx], poleWireDx[pIdx + 1], poleFrac);
+      const sag = Math.sin(poleFrac * Math.PI) * spanWireSag[pIdx] * (isOpen ? endFade : 1);
+      const wireY = curr.y + WIRE_BASE_HEIGHT + yOff - sag;
 
       this.samples[i] = {
         s,
@@ -261,6 +396,7 @@ export class TrackSpline {
         zone: cls.zone,
         speedLimit,
         wireY,
+        wireDx,
         jointIndex,
       };
     }
@@ -359,6 +495,7 @@ export class TrackSpline {
       zone: a.zone,
       speedLimit: a.speedLimit,
       wireY: a.wireY,
+      wireDx: a.wireDx,
       jointIndex: a.jointIndex,
     };
 
@@ -379,6 +516,7 @@ export class TrackSpline {
     res.zone = a.zone;
     res.speedLimit = a.speedLimit;
     res.wireY = THREE.MathUtils.lerp(a.wireY, b.wireY, t);
+    res.wireDx = THREE.MathUtils.lerp(a.wireDx, b.wireDx, t);
     res.jointIndex = a.jointIndex;
     return res;
   }

@@ -693,7 +693,7 @@ export function buildWeatheredPanelTexture(
  * Generates a translucent dust/mud windshield overlay texture with TWO crisp wiped arcs
  * where the twin windscreen wipers sweep cleanly across the glass!
  */
-export function buildDirtyWindshieldTexture(maxAniso = 4): THREE.Texture {
+export function buildDirtyWindshieldTexture(maxAniso = 4, withWipers = true): THREE.Texture {
   const pair = makeCanvas(512, 256);
   if (!pair) {
     const data = new Uint8Array([90, 76, 58, 0]);
@@ -726,29 +726,51 @@ export function buildDirtyWindshieldTexture(maxAniso = 4): THREE.Texture {
     ctx.fill();
   }
 
-  // Cut out two clean wiped fan sectors from bottom-left & bottom-right wiper pivots!
-  ctx.globalCompositeOperation = 'destination-out';
-  const wipePivot = (px: number, py: number, rIn: number, rOut: number, a0: number, a1: number) => {
-    ctx.beginPath();
-    ctx.arc(px, py, rOut, a0, a1);
-    ctx.arc(px, py, rIn, a1, a0, true);
-    ctx.closePath();
-    ctx.fillStyle = 'rgba(0,0,0,0.92)';
-    ctx.fill();
-  };
-  wipePivot(w * 0.30, h * 0.98, 22, 205, -Math.PI * 0.88, -Math.PI * 0.22);
-  wipePivot(w * 0.72, h * 0.98, 22, 205, -Math.PI * 0.78, -Math.PI * 0.12);
+  if (withWipers) {
+    // Cut out two clean wiped fan sectors from bottom-left & bottom-right wiper pivots (front windshield only!)
+    ctx.globalCompositeOperation = 'destination-out';
+    const wipePivot = (px: number, py: number, rIn: number, rOut: number, a0: number, a1: number) => {
+      ctx.beginPath();
+      ctx.arc(px, py, rOut, a0, a1);
+      ctx.arc(px, py, rIn, a1, a0, true);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(0,0,0,0.92)';
+      ctx.fill();
+    };
+    wipePivot(w * 0.30, h * 0.98, 22, 205, -Math.PI * 0.88, -Math.PI * 0.22);
+    wipePivot(w * 0.72, h * 0.98, 22, 205, -Math.PI * 0.78, -Math.PI * 0.12);
 
-  // Faint muddy rim lines at the outer edge of each wiper arc
-  ctx.globalCompositeOperation = 'source-over';
-  ctx.strokeStyle = 'rgba(72, 58, 40, 0.48)';
-  ctx.lineWidth = 3.5;
-  ctx.beginPath();
-  ctx.arc(w * 0.30, h * 0.98, 205, -Math.PI * 0.88, -Math.PI * 0.22);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(w * 0.72, h * 0.98, 205, -Math.PI * 0.78, -Math.PI * 0.12);
-  ctx.stroke();
+    // Faint muddy rim lines at the outer edge of each wiper arc
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.strokeStyle = 'rgba(72, 58, 40, 0.48)';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.arc(w * 0.30, h * 0.98, 205, -Math.PI * 0.88, -Math.PI * 0.22);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(w * 0.72, h * 0.98, 205, -Math.PI * 0.78, -Math.PI * 0.12);
+    ctx.stroke();
+  } else {
+    // Rear window has no wipers: subtle vertical rain-runoff streaks & slightly clearer upper center
+    for (let i = 0; i < 48; i++) {
+      const sx = rng() * w;
+      const sy = rng() * h * 0.35;
+      const sl = h * (0.28 + rng() * 0.55);
+      ctx.strokeStyle = `rgba(68, 54, 38, ${0.14 + rng() * 0.22})`;
+      ctx.lineWidth = 1.0 + rng() * 2.2;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(sx + (rng() - 0.5) * 6, Math.min(h, sy + sl));
+      ctx.stroke();
+    }
+    ctx.globalCompositeOperation = 'destination-out';
+    const rg = ctx.createRadialGradient(w * 0.5, h * 0.42, 24, w * 0.5, h * 0.42, w * 0.42);
+    rg.addColorStop(0, 'rgba(0,0,0,0.42)');
+    rg.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = rg;
+    ctx.fillRect(0, 0, w, h);
+    ctx.globalCompositeOperation = 'source-over';
+  }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
