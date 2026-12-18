@@ -540,7 +540,8 @@ export const ROUTE_SPECS: Record<RouteId, RouteSpec> = {
     signals: [],
     badges: ['Однопутка ↔', 'Сурья-Мандир', '~9.0 км'],
     startPoints: [
-      { id: 'st_ring_nw', label: 'Северное кольцо', kind: 'terminus', stopId: 'st_ring_nw' },
+      { id: 'depot', label: 'Депо Западное', kind: 'depot' },
+      { id: 'st_depot_w', label: 'Ратушное кольцо', kind: 'terminus', stopId: 'st_depot_w' },
       { id: 'st_tmp_summit', label: 'Храм Сурья-Мандир', kind: 'terminus', stopId: 'st_tmp_summit' },
     ],
     aiTramCount: 1,

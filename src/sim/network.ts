@@ -828,33 +828,6 @@ export function buildSharedTramNetwork(): TramNetwork {
     signals: [],
   });
 
-  // === 3A. SMALL WEST TURNAROUND RING for Route 14 (right turn off the single-track temple line) ===
-  // Enters from NW_N_in (heading south), turns west on the outer leg, U-turns at x = -474 and rejoins NW_N_out from the SW.
-  // Teardrop-style single rail: no crossing with the temple line or the NW hub's east turn.
-  addEdge({
-    id: 'loop_nw_ring',
-    from: 'NW_N_in',
-    to: 'NW_N_out',
-    label: 'Северное кольцо (Запад)',
-    curve: buildFilletedPath(
-      [
-        [ports.get('NW_N_in')!.x, -814],
-        [ports.get('NW_N_in')!.x, -810],
-        [-474, -810],
-        [-474, -797],
-        [-443, -797],
-        [ports.get('NW_N_out')!.x, -814],
-      ],
-      [3, 6, 6, 6]
-    ),
-    isLoop: true,
-    turnSide: 0,
-    classifyRouteId: 'route14',
-    allowCars: false,
-    stops: [{ id: 'st_ring_nw', name: 'Северное кольцо', subtitle: '', u: 0.5, busyness: 4 }],
-    signals: [],
-  });
-
   // === 3B. BIDIRECTIONAL SINGLE-TRACK MOUNTAIN TEMPLE LINE (Route 14: NW -> Surya Mandir) ===
   {
     const { summitX, summitZ, peakY, forkX, forkZ, entryZ } = TEMPLE_MOUNTAIN;
@@ -1406,6 +1379,7 @@ export function buildSharedTramNetwork(): TramNetwork {
   // Hub NW (Северный мост — Запад)
   addTurn('NW_S_in', 'NW_N_out', 'Обсерватория · Северный пр.', 0, 'route1');
   addTurn('NW_S_in', 'NW_E_out', 'Северный арковый мост', 1, 'route1');
+  addTurn('NW_N_in', 'NW_E_out', 'Северный арковый мост (№14)', -1, 'route14');
   addTurn('NW_E_in', 'NW_N_out', 'Обсерватория · Северный пр.', 1, 'route18');
 
   // Hub NE (Северный мост — Восток)
@@ -1551,12 +1525,26 @@ export function buildSharedTramNetwork(): TramNetwork {
       't_E1_N_to_E1_S',
     ],
     route14: [
-      'loop_nw_ring',
+      'sp_we_west',
+      't_W1_W_to_W1_N',
+      'riv_nw_n',
+      't_NW_S_to_NW_N',
       't_temple_entry',
       'cor_temple_stem_up',
       'loop_temple',
       'cor_temple_stem_dn',
       't_temple_exit',
+      't_NW_N_to_NW_E',
+      'br_n_we',
+      't_NE_W_to_NE_S',
+      'riv_ne_s',
+      't_E1_N_to_E1_W',
+      'sp_ew_bridge',
+      't_W1_E_to_W1_W',
+      'sp_ew_west',
+      't_W2_E_to_W2_W',
+      'loop_west',
+      't_W2_W_to_W2_E',
     ],
   };
 
@@ -1944,7 +1932,7 @@ export function buildSharedTramNetwork(): TramNetwork {
         depotName: 'Депо Западное',
         directionLabel: '→ Восток (центр / мост)',
         turnSide: 1,
-        routes: ['route4'],
+        routes: ['route4', 'route14'],
         targetEdgeId: 'sp_we_west',
         mergeTarget: [wOriginX + wRadE, TRACK_HALF_SEP],
         origin: [wOriginX, wOriginZ],
