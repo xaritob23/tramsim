@@ -193,8 +193,6 @@ export interface TrackSample {
   surface: SurfaceType;
   zone: ZoneType;
   speedLimit: number;
-  /** Жёсткий лимит скорости участка (км/ч); физика плавно сбрасывает скорость к нему */
-  enforceSpeedKmh?: number;
   wireY: number;
   /** Lateral contact-wire stagger/crookedness offset along `right` (m; 0 at bridges, turnouts & depots) */
   wireDx: number;

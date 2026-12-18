@@ -419,7 +419,6 @@ export function buildSharedTramNetwork(): TramNetwork {
     isSharedReverseTrack?: boolean;
     isTemple?: boolean;
     isTempleApproach?: boolean;
-    speedCapKmh?: number;
   }) => {
     const pA = ports.get(opts.from)!;
     const pB = ports.get(opts.to)!;
@@ -434,7 +433,6 @@ export function buildSharedTramNetwork(): TramNetwork {
         isTurnout: Boolean(opts.isTurnout),
         forceForest: Boolean(opts.isSingleTrack),
         classifyRouteId: opts.classifyRouteId,
-        speedCapKmh: opts.speedCapKmh,
       });
     const edge: NetworkEdge = {
       id: opts.id,
@@ -841,20 +839,19 @@ export function buildSharedTramNetwork(): TramNetwork {
     curve: buildFilletedPath(
       [
         [ports.get('NW_N_in')!.x, -814],
-        [ports.get('NW_N_in')!.x, -804],
-        [-474, -804],
-        [-474, -786],
-        [-447, -786],
+        [ports.get('NW_N_in')!.x, -810],
+        [-474, -810],
+        [-474, -797],
+        [-443, -797],
         [ports.get('NW_N_out')!.x, -814],
       ],
-      [6, 9, 9, 8]
+      [3, 6, 6, 6]
     ),
     isLoop: true,
     turnSide: 0,
     classifyRouteId: 'route14',
     allowCars: false,
-    speedCapKmh: 10,
-    stops: [{ id: 'st_ring_nw', name: 'Северное кольцо', subtitle: '', u: 0.2213, busyness: 4 }],
+    stops: [{ id: 'st_ring_nw', name: 'Северное кольцо', subtitle: '', u: 0.5, busyness: 4 }],
     signals: [],
   });
 
