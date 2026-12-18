@@ -694,6 +694,7 @@ class KarnapurTramSim {
     this.releaseActiveDepot();
     this.input.setFreeDriveMode(false);
     this.network?.alignSwitchesForRoute(this.selectedRoute, true);
+    this.traffic?.setPlayerRoute(this.selectedRoute);
 
     // Prepare drivable depot exit track for this route (stitched seamlessly onto bundle.mainTrack)
     const exit = this.network?.getDepotExitForRoute(this.selectedRoute) ?? null;
@@ -2527,7 +2528,8 @@ class KarnapurTramSim {
         inZone,
         this.state.stopServed,
         this.camera.position,
-        this.state.freeRoam ? this._freeWorldPos : this.state.headSample.pos
+        this.state.freeRoam ? this._freeWorldPos : this.state.headSample.pos,
+        this.traffic?.getAllAiTramWorldXZ()
       );
 
       this.sparks.update(dt);

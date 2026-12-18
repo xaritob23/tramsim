@@ -8,9 +8,11 @@ import {
   ROUTE_SPECS,
   getCanalElevation,
   getForestElevation,
+  TEMPLE_MOUNTAIN,
   getMainBridgeElevation,
+  getTempleElevation,
 } from './routes';
-import { TrackSpline, WIRE_BASE_HEIGHT, concatClosedEdges } from './track';
+import { TrackSpline, WIRE_BASE_HEIGHT, concatClosedEdges, reverseTrackSpline } from './track';
 
 const TRACK_HALF_SEP = MAIN_BRIDGE.trackHalfSep; // 2.15 m (4.3 m double-track centerline spacing)
 const HUB_SETBACK = 34; // gives R >= 31.6 m on all 90° turnout curves!
@@ -78,6 +80,12 @@ export interface NetworkEdge {
   signals: EdgeSignalDef[];
   /** True when street vehicles may run alongside on the right lane */
   allowCars: boolean;
+  /** True for the exact reverse direction of a bidirectional single-track edge (skip duplicate 3D rail/wire) */
+  isSharedReverseTrack?: boolean;
+  /** True for the mountain temple ascent single-track edge */
+  isTemple?: boolean;
+  /** True for the short NW-to-temple approach sharing the cor_nw avenue */
+  isTempleApproach?: boolean;
 }
 
 export interface NetworkSwitchBranch {
@@ -407,19 +415,25 @@ export function buildSharedTramNetwork(): TramNetwork {
     stops?: EdgeStopDef[];
     signals?: EdgeSignalDef[];
     allowCars?: boolean;
+    precomputedSpline?: TrackSpline;
+    isSharedReverseTrack?: boolean;
+    isTemple?: boolean;
+    isTempleApproach?: boolean;
   }) => {
     const pA = ports.get(opts.from)!;
     const pB = ports.get(opts.to)!;
-    const spline = new TrackSpline([], ROUTE_SPECS[opts.classifyRouteId] ?? dummyRoute, {
-      seed: (seedCounter += 7.9),
-      wearMultiplier: opts.wearMultiplier ?? (opts.isTurnout ? 0.35 : 0.92),
-      stepM: 0.72,
-      curve: opts.curve,
-      isOpen: true,
-      isTurnout: Boolean(opts.isTurnout),
-      forceForest: Boolean(opts.isSingleTrack),
-      classifyRouteId: opts.classifyRouteId,
-    });
+    const spline =
+      opts.precomputedSpline ??
+      new TrackSpline([], ROUTE_SPECS[opts.classifyRouteId] ?? dummyRoute, {
+        seed: (seedCounter += 7.9),
+        wearMultiplier: opts.wearMultiplier ?? (opts.isTurnout ? 0.35 : 0.92),
+        stepM: 0.72,
+        curve: opts.curve,
+        isOpen: true,
+        isTurnout: Boolean(opts.isTurnout),
+        forceForest: Boolean(opts.isSingleTrack),
+        classifyRouteId: opts.classifyRouteId,
+      });
     const edge: NetworkEdge = {
       id: opts.id,
       fromPort: opts.from,
@@ -435,6 +449,9 @@ export function buildSharedTramNetwork(): TramNetwork {
       stops: opts.stops ?? [],
       signals: opts.signals ?? [],
       allowCars: opts.allowCars ?? (!opts.isTurnout && !opts.isSingleTrack && !opts.isLoop),
+      isSharedReverseTrack: Boolean(opts.isSharedReverseTrack),
+      isTemple: Boolean(opts.isTemple),
+      isTempleApproach: Boolean(opts.isTempleApproach),
     };
     edges.set(edge.id, edge);
     pA.outgoing.push(edge.id);
@@ -811,6 +828,177 @@ export function buildSharedTramNetwork(): TramNetwork {
     signals: [],
   });
 
+  // === 3B. BIDIRECTIONAL SINGLE-TRACK MOUNTAIN TEMPLE LINE (Route 14: NW -> Surya Mandir) ===
+  {
+    const { summitX, summitZ, peakY, forkX, forkZ, entryZ } = TEMPLE_MOUNTAIN;
+    ports.set('T_FORK_N', { id: 'T_FORK_N', hubId: 'NW', x: forkX, z: forkZ, fx: 0, fz: -1, incoming: [], outgoing: [] });
+    ports.set('T_FORK_S', { id: 'T_FORK_S', hubId: 'NW', x: forkX, z: forkZ, fx: 0, fz: 1, incoming: [], outgoing: [] });
+    ports.set('T_SUMMIT_in', { id: 'T_SUMMIT_in', hubId: 'NW', x: summitX, z: entryZ, fx: 0, fz: -1, incoming: [], outgoing: [] });
+    ports.set('T_SUMMIT_out', { id: 'T_SUMMIT_out', hubId: 'NW', x: summitX, z: entryZ, fx: 0, fz: 1, incoming: [], outgoing: [] });
+
+    const nwNOut = ports.get('NW_N_out')!;
+    const nwNIn = ports.get('NW_N_in')!;
+    const entryPath = new THREE.CurvePath<THREE.Vector3>();
+    entryPath.add(new THREE.LineCurve3(new THREE.Vector3(nwNOut.x, 0, nwNOut.z), new THREE.Vector3(nwNOut.x, 0, -990)));
+    entryPath.add(
+      new THREE.CubicBezierCurve3(
+        new THREE.Vector3(nwNOut.x, 0, -990),
+        new THREE.Vector3(nwNOut.x, 0, -1032),
+        new THREE.Vector3(forkX, 0, -1044),
+        new THREE.Vector3(forkX, 0, forkZ)
+      )
+    );
+    addEdge({
+      id: 't_temple_entry',
+      from: 'NW_N_out',
+      to: 'T_FORK_N',
+      label: 'Горная ветка · Храм Сурья-Мандир (№14)',
+      curve: entryPath,
+      isSingleTrack: true,
+      isTempleApproach: true,
+      turnSide: 0,
+      classifyRouteId: 'route14',
+      allowCars: false,
+      stops: [],
+      signals: [],
+    });
+
+    const templeStemPath = buildFilletedPath(
+      [
+        [forkX, forkZ],
+        [forkX, -1260],
+        [-640, -1440],
+        [-880, -1390],
+        [-1140, -1580],
+        [summitX, -1790],
+        [summitX, entryZ],
+      ],
+      [78, 82, 82, 82, 78]
+    );
+    addEdge({
+      id: 'cor_temple_stem_up',
+      from: 'T_FORK_N',
+      to: 'T_SUMMIT_in',
+      label: 'Подъём к храму Сурья-Мандир (однопутка)',
+      curve: new ElevatedCurve(templeStemPath, (x, z) => getTempleElevation(x, z)),
+      isSingleTrack: true,
+      isTemple: true,
+      turnSide: 0,
+      classifyRouteId: 'route14',
+      wearMultiplier: 1.18,
+      allowCars: false,
+      stops: [
+        { id: 'st_tmp_gate_u', name: 'Ворота заповедника', subtitle: 'Въезд в тенистый лес', u: 0.08, busyness: 6, isForest: true },
+        { id: 'st_tmp_gorge_u', name: 'Тенистое ущелье', subtitle: 'Горная просека', u: 0.42, busyness: 4, isForest: true },
+        { id: 'st_tmp_bend_u', name: 'Храмовый серпантин', subtitle: 'Смотровой склон', u: 0.76, busyness: 5, isForest: true },
+      ],
+      signals: [],
+    });
+
+    // Teardrop single-track turnaround loop on the flat summit plateau encircling Surya Mandir temple
+    const R = 38;
+    const loopPath = new THREE.CurvePath<THREE.Vector3>();
+    loopPath.add(
+      new THREE.CubicBezierCurve3(
+        new THREE.Vector3(summitX, peakY, entryZ),
+        new THREE.Vector3(summitX, peakY, entryZ - 32),
+        new THREE.Vector3(summitX + R, peakY, summitZ + 34),
+        new THREE.Vector3(summitX + R, peakY, summitZ)
+      )
+    );
+    loopPath.add(
+      new THREE.CubicBezierCurve3(
+        new THREE.Vector3(summitX + R, peakY, summitZ),
+        new THREE.Vector3(summitX + R, peakY, summitZ - R * K_CIRCLE),
+        new THREE.Vector3(summitX + R * K_CIRCLE, peakY, summitZ - R),
+        new THREE.Vector3(summitX, peakY, summitZ - R)
+      )
+    );
+    loopPath.add(
+      new THREE.CubicBezierCurve3(
+        new THREE.Vector3(summitX, peakY, summitZ - R),
+        new THREE.Vector3(summitX - R * K_CIRCLE, peakY, summitZ - R),
+        new THREE.Vector3(summitX - R, peakY, summitZ - R * K_CIRCLE),
+        new THREE.Vector3(summitX - R, peakY, summitZ)
+      )
+    );
+    loopPath.add(
+      new THREE.CubicBezierCurve3(
+        new THREE.Vector3(summitX - R, peakY, summitZ),
+        new THREE.Vector3(summitX - R, peakY, summitZ + 34),
+        new THREE.Vector3(summitX, peakY, entryZ - 32),
+        new THREE.Vector3(summitX, peakY, entryZ)
+      )
+    );
+    addEdge({
+      id: 'loop_temple',
+      from: 'T_SUMMIT_in',
+      to: 'T_SUMMIT_out',
+      label: 'К/ст Храм Сурья-Мандир',
+      curve: loopPath,
+      isSingleTrack: true,
+      isLoop: true,
+      isTemple: true,
+      turnSide: 0,
+      classifyRouteId: 'route14',
+      wearMultiplier: 1.05,
+      allowCars: false,
+      stops: [
+        { id: 'st_tmp_summit', name: 'Храм Сурья-Мандир', subtitle: 'Конечная · Вершина горы', u: 0.5, busyness: 12, isForest: true },
+      ],
+      signals: [],
+    });
+
+    // Exact reversed descent along the very same physical rail and overhead wire!
+    const stemUpEdge = edges.get('cor_temple_stem_up')!;
+    const revSpline = reverseTrackSpline(stemUpEdge.spline, ROUTE_SPECS.route14);
+    addEdge({
+      id: 'cor_temple_stem_dn',
+      from: 'T_SUMMIT_out',
+      to: 'T_FORK_S',
+      label: 'Спуск от храма Сурья-Мандир (однопутка)',
+      curve: templeStemPath,
+      precomputedSpline: revSpline,
+      isSingleTrack: true,
+      isSharedReverseTrack: true,
+      isTemple: true,
+      turnSide: 0,
+      classifyRouteId: 'route14',
+      allowCars: false,
+      stops: [
+        { id: 'st_tmp_bend_d', name: 'Храмовый серпантин', subtitle: 'К центру города', u: 0.24, busyness: 4, isForest: true },
+        { id: 'st_tmp_gorge_d', name: 'Тенистое ущелье', subtitle: 'К центру города', u: 0.58, busyness: 4, isForest: true },
+        { id: 'st_tmp_gate_d', name: 'Ворота заповедника', subtitle: 'К Северному мосту', u: 0.92, busyness: 6, isForest: true },
+      ],
+      signals: [],
+    });
+
+    const exitPath = new THREE.CurvePath<THREE.Vector3>();
+    exitPath.add(
+      new THREE.CubicBezierCurve3(
+        new THREE.Vector3(forkX, 0, forkZ),
+        new THREE.Vector3(forkX, 0, -1044),
+        new THREE.Vector3(nwNIn.x, 0, -1032),
+        new THREE.Vector3(nwNIn.x, 0, -990)
+      )
+    );
+    exitPath.add(new THREE.LineCurve3(new THREE.Vector3(nwNIn.x, 0, -990), new THREE.Vector3(nwNIn.x, 0, nwNIn.z)));
+    addEdge({
+      id: 't_temple_exit',
+      from: 'T_FORK_S',
+      to: 'NW_N_in',
+      label: 'Спуск к Северному мосту (№14)',
+      curve: exitPath,
+      isSingleTrack: true,
+      isTempleApproach: true,
+      turnSide: 0,
+      classifyRouteId: 'route14',
+      allowCars: false,
+      stops: [],
+      signals: [],
+    });
+  }
+
   // === 4. FOUR INNER RIVERFRONT AVENUES (linking central spine to North & South river bridges) ===
   // NW riverfront: Парк Раджбаг (W1_N_out -> NW_S_in, road-free park greenway!)
   addEdge({
@@ -1153,6 +1341,7 @@ export function buildSharedTramNetwork(): TramNetwork {
   // Hub NW (Северный мост — Запад)
   addTurn('NW_S_in', 'NW_N_out', 'Обсерватория · Северный пр.', 0, 'route1');
   addTurn('NW_S_in', 'NW_E_out', 'Северный арковый мост', 1, 'route1');
+  addTurn('NW_N_in', 'NW_E_out', 'Северный арковый мост (№14)', -1, 'route14');
   addTurn('NW_E_in', 'NW_N_out', 'Обсерватория · Северный пр.', 1, 'route18');
 
   // Hub NE (Северный мост — Восток)
@@ -1297,6 +1486,28 @@ export function buildSharedTramNetwork(): TramNetwork {
       'riv_ne_s',
       't_E1_N_to_E1_S',
     ],
+    route14: [
+      'sp_we_west',
+      't_W1_W_to_W1_N',
+      'riv_nw_n',
+      't_NW_S_to_NW_N',
+      't_temple_entry',
+      'cor_temple_stem_up',
+      'loop_temple',
+      'cor_temple_stem_dn',
+      't_temple_exit',
+      't_NW_N_to_NW_E',
+      'br_n_we',
+      't_NE_W_to_NE_S',
+      'riv_ne_s',
+      't_E1_N_to_E1_W',
+      'sp_ew_bridge',
+      't_W1_E_to_W1_W',
+      'sp_ew_west',
+      't_W2_E_to_W2_W',
+      'loop_west',
+      't_W2_W_to_W2_E',
+    ],
   };
 
   // Register route membership on each shared physical edge & verify cycle continuity
@@ -1321,6 +1532,7 @@ export function buildSharedTramNetwork(): TramNetwork {
     route7: { edgeId: 'cor_sw', localS: 28 },
     route9: { edgeId: 'cor_alley', localS: 260 },
     route12: { edgeId: 'cor_forest', localS: 38 },
+    route14: { edgeId: 'cor_temple_stem_up', localS: 20 },
     route31: { edgeId: 'cor_village', localS: 28 },
     route18: { edgeId: 'cor_ne', localS: 28 },
     route22: { edgeId: 'riv_se_s', localS: 30 },
@@ -1631,6 +1843,11 @@ export function buildSharedTramNetwork(): TramNetwork {
         );
       }
     }
+    track.bakePolygonalWire();
+    if (track.wireAnchorPts.length >= 2) {
+      const exactMergeWire = targetEdge.spline.sampleWire(targetLocalS, new THREE.Vector3());
+      track.wireAnchorPts[track.wireAnchorPts.length - 1].copy(exactMergeWire);
+    }
     return {
       id: cfg.id,
       depotId: cfg.depotId,
@@ -1677,7 +1894,7 @@ export function buildSharedTramNetwork(): TramNetwork {
         depotName: 'Депо Западное',
         directionLabel: '→ Восток (центр / мост)',
         turnSide: 1,
-        routes: ['route4'],
+        routes: ['route4', 'route14'],
         targetEdgeId: 'sp_we_west',
         mergeTarget: [wOriginX + wRadE, TRACK_HALF_SEP],
         origin: [wOriginX, wOriginZ],

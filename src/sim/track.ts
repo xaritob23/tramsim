@@ -40,6 +40,12 @@ export class TrackSpline {
   public bridgeFrom?: { track: TrackSpline; s: number };
   /** Destination track/arc stitched smoothly at s > totalLength on open connectors */
   public bridgeTo?: { track: TrackSpline; s: number };
+  /** Exact arc-length s coordinates of straight-chord polygonal contact-wire vertices (shared with buildCatenary) */
+  public readonly wireAnchorSs: number[] = [];
+  /** Exact 3D world-space positions of the straight-chord polygonal contact-wire vertices (0-resampling source of truth) */
+  public readonly wireAnchorPts: THREE.Vector3[] = [];
+  /** Exact snapped arc-length s coordinate for each pole index p (0..poleCount-1) */
+  public readonly poleAnchorSs: number[] = [];
 
   constructor(
     points: THREE.Vector3[],
@@ -57,7 +63,15 @@ export class TrackSpline {
       bridgeTo?: { track: TrackSpline; s: number };
       forceForest?: boolean;
       classifyRouteId?: RouteId;
-      precomputed?: { samples: TrackSample[]; totalLength: number; step: number; isOpen: boolean };
+      precomputed?: {
+        samples: TrackSample[];
+        totalLength: number;
+        step: number;
+        isOpen: boolean;
+        wireAnchorSs?: number[];
+        wireAnchorPts?: THREE.Vector3[];
+        poleAnchorSs?: number[];
+      };
     }
   ) {
     if (options?.precomputed) {
@@ -71,6 +85,15 @@ export class TrackSpline {
       this.poleSpacing = pc.totalLength / this.poleCount;
       this.jointCount = Math.max(2, Math.round(pc.totalLength / JOINT_SPACING));
       this.jointSpacing = pc.totalLength / this.jointCount;
+      if (pc.wireAnchorSs && pc.wireAnchorSs.length >= 2) {
+        this.wireAnchorSs.push(...pc.wireAnchorSs);
+      }
+      if (pc.wireAnchorPts && pc.wireAnchorPts.length >= 2) {
+        for (let k = 0; k < pc.wireAnchorPts.length; k++) this.wireAnchorPts.push(pc.wireAnchorPts[k].clone());
+      }
+      if (pc.poleAnchorSs && pc.poleAnchorSs.length > 0) {
+        this.poleAnchorSs.push(...pc.poleAnchorSs);
+      }
       this.bridgeFrom = options.bridgeFrom;
       this.bridgeTo = options.bridgeTo;
       return;
@@ -399,6 +422,212 @@ export class TrackSpline {
         wireDx,
         jointIndex,
       };
+    }
+
+    // Snap wireY & wireDx onto the exact straight polygonal chords drawn by buildCatenary
+    // so pantographs, bows and trolley poles track the broken wire instead of the smooth spline.
+    this.bakePolygonalWire();
+  }
+
+  public bakePolygonalWire(): void {
+    if (this.count < 2 || this.totalLength < 0.25) return;
+    const rawSample = (sIn: number) => {
+      const s = this.isOpen
+        ? THREE.MathUtils.clamp(sIn, 0, this.totalLength)
+        : ((sIn % this.totalLength) + this.totalLength) % this.totalLength;
+      const fi = s / this.step;
+      const i0 = Math.min(this.count - 1, Math.floor(fi));
+      const i1 = this.isOpen ? Math.min(this.count - 1, i0 + 1) : (i0 + 1) % this.count;
+      const t = fi - i0;
+      const a = this.samples[i0];
+      const b = this.samples[i1];
+      const bx = THREE.MathUtils.lerp(a.basePos.x, b.basePos.x, t);
+      const bz = THREE.MathUtils.lerp(a.basePos.z, b.basePos.z, t);
+      const rx = THREE.MathUtils.lerp(a.right.x, b.right.x, t);
+      const rz = THREE.MathUtils.lerp(a.right.z, b.right.z, t);
+      const rl = Math.hypot(rx, rz) || 1;
+      const dx = THREE.MathUtils.lerp(a.wireDx, b.wireDx, t);
+      const wy = THREE.MathUtils.lerp(a.wireY, b.wireY, t);
+      return { x: bx + (rx / rl) * dx, y: wy, z: bz + (rz / rl) * dx };
+    };
+
+    const snapS = (sVal: number, isEnd = false): number => {
+      if (this.isOpen && isEnd) return this.samples[this.count - 1].s;
+      const idx = THREE.MathUtils.clamp(Math.round(sVal / this.step), 0, this.count - 1);
+      return this.samples[idx].s;
+    };
+
+    // Snap every pole registration s once so buildCatenary poles & wire vertices share the exact same s (0.00 mm saddle gap!)
+    this.poleAnchorSs.length = 0;
+    for (let p = 0; p < this.poleCount; p++) {
+      this.poleAnchorSs.push(snapS(p * this.poleSpacing, false));
+    }
+
+    const anchorSs: number[] = [];
+    const pushAnchor = (sVal: number) => {
+      if (anchorSs.length === 0 || sVal > anchorSs[anchorSs.length - 1] + 1e-4) {
+        anchorSs.push(sVal);
+      }
+    };
+    const subdivide = (s0: number, s1: number, depth: number) => {
+      const len = s1 - s0;
+      if (len > 8.5 && depth < 4) {
+        const p0 = rawSample(s0);
+        const p1 = rawSample(s1);
+        const midS = snapS((s0 + s1) * 0.5, false);
+        if (midS > s0 + 0.5 && midS < s1 - 0.5) {
+          const pm = rawSample(midS);
+          const latSag = Math.hypot(pm.x - (p0.x + p1.x) * 0.5, pm.z - (p0.z + p1.z) * 0.5);
+          const vertSag = Math.abs(pm.y - (p0.y + p1.y) * 0.5);
+          if (latSag > 0.26 || vertSag > 0.065) {
+            subdivide(s0, midS, depth + 1);
+            subdivide(midS, s1, depth + 1);
+            return;
+          }
+        }
+      }
+      pushAnchor(s0);
+    };
+
+    for (let p = 0; p < this.poleCount; p++) {
+      const s0 = this.poleAnchorSs[p];
+      const s1 = p < this.poleCount - 1 ? this.poleAnchorSs[p + 1] : this.isOpen ? snapS(this.totalLength, true) : this.totalLength;
+      if (s1 - s0 < 0.25) {
+        pushAnchor(s0);
+        continue;
+      }
+      subdivide(s0, s1, 0);
+    }
+    if (anchorSs.length === 0) pushAnchor(0);
+    if (this.isOpen) {
+      const sEnd = snapS(this.totalLength, true);
+      if (sEnd - anchorSs[anchorSs.length - 1] > 0.02) {
+        anchorSs.push(sEnd);
+      } else {
+        anchorSs[anchorSs.length - 1] = sEnd;
+      }
+    }
+    if (anchorSs.length < 2) return;
+
+    const anchorPts = anchorSs.map((s) => rawSample(s));
+    this.wireAnchorSs.length = 0;
+    this.wireAnchorPts.length = 0;
+    for (let k = 0; k < anchorSs.length; k++) {
+      this.wireAnchorSs.push(anchorSs[k]);
+      this.wireAnchorPts.push(new THREE.Vector3(anchorPts[k].x, anchorPts[k].y, anchorPts[k].z));
+    }
+
+    const segCount = this.isOpen ? anchorSs.length - 1 : anchorSs.length;
+    let segIdx = 0;
+    for (let i = 0; i < this.count; i++) {
+      const smp = this.samples[i];
+      const s = smp.s;
+      while (segIdx + 1 < segCount && s >= anchorSs[segIdx + 1]) {
+        segIdx++;
+      }
+      const s0 = anchorSs[segIdx];
+      const s1 = segIdx + 1 < anchorSs.length ? anchorSs[segIdx + 1] : this.totalLength;
+      const p0 = anchorPts[segIdx];
+      const p1 = segIdx + 1 < anchorPts.length ? anchorPts[segIdx + 1] : anchorPts[0];
+      const cdx = p1.x - p0.x;
+      const cdy = p1.y - p0.y;
+      const cdz = p1.z - p0.z;
+      const fx = smp.forward.x;
+      const fz = smp.forward.z;
+      const denom = cdx * fx + cdz * fz;
+      let t: number;
+      if (Math.abs(denom) > 1e-4) {
+        t = ((smp.basePos.x - p0.x) * fx + (smp.basePos.z - p0.z) * fz) / denom;
+      } else {
+        t = (s - s0) / Math.max(1e-4, s1 - s0);
+      }
+      t = THREE.MathUtils.clamp(t, 0, 1);
+      const wx = p0.x + cdx * t;
+      const wy = p0.y + cdy * t;
+      const wz = p0.z + cdz * t;
+      smp.wireY = wy;
+      smp.wireDx = (wx - smp.basePos.x) * smp.right.x + (wz - smp.basePos.z) * smp.right.z;
+    }
+  }
+
+  public sampleAtIndex(index: number): TrackSample {
+    return this.samples[index];
+  }
+
+  /**
+   * Sample the exact 3D straight-chord polygonal contact wire polyline rendered by buildCatenary
+   * (zero resampling loss across concatenated edges or sharp chord kinks!).
+   */
+  public sampleWire(sIn: number, outPos: THREE.Vector3, outTan?: THREE.Vector3): THREE.Vector3 {
+    if (this.isOpen) {
+      if (sIn < 0 && this.bridgeFrom) {
+        return this.bridgeFrom.track.sampleWire(this.bridgeFrom.s + sIn, outPos, outTan);
+      }
+      if (sIn > this.totalLength && this.bridgeTo) {
+        return this.bridgeTo.track.sampleWire(this.bridgeTo.s + (sIn - this.totalLength), outPos, outTan);
+      }
+    }
+    const ss = this.wireAnchorSs;
+    const pts = this.wireAnchorPts;
+    const n = ss.length;
+    if (n < 2 || pts.length !== n) {
+      const sm = this.sample(sIn);
+      outPos.set(sm.basePos.x + sm.right.x * sm.wireDx, sm.wireY, sm.basePos.z + sm.right.z * sm.wireDx);
+      if (outTan) outTan.copy(sm.forward).normalize();
+      return outPos;
+    }
+    const s = this.isOpen ? THREE.MathUtils.clamp(sIn, 0, this.totalLength) : this.wrapS(sIn);
+    if (this.isOpen) {
+      if (s <= ss[0]) {
+        outPos.copy(pts[0]);
+        if (outTan) outTan.subVectors(pts[1], pts[0]).normalize();
+        return outPos;
+      }
+      if (s >= ss[n - 1]) {
+        outPos.copy(pts[n - 1]);
+        if (outTan) outTan.subVectors(pts[n - 1], pts[n - 2]).normalize();
+        return outPos;
+      }
+      let lo = 0;
+      let hi = n - 1;
+      while (hi - lo > 1) {
+        const mid = (lo + hi) >> 1;
+        if (ss[mid] <= s) lo = mid;
+        else hi = mid;
+      }
+      const span = Math.max(1e-6, ss[lo + 1] - ss[lo]);
+      const t = (s - ss[lo]) / span;
+      outPos.lerpVectors(pts[lo], pts[lo + 1], t);
+      if (outTan) {
+        outTan.subVectors(pts[lo + 1], pts[lo]);
+        const l = outTan.length();
+        if (l > 1e-6) outTan.multiplyScalar(1 / l);
+      }
+      return outPos;
+    } else {
+      // Closed polyline wrapping from ss[n-1] -> totalLength (pts[0])
+      let lo = 0;
+      if (s >= ss[n - 1]) {
+        lo = n - 1;
+      } else {
+        let hi = n - 1;
+        while (hi - lo > 1) {
+          const mid = (lo + hi) >> 1;
+          if (ss[mid] <= s) lo = mid;
+          else hi = mid;
+        }
+      }
+      const next = (lo + 1) % n;
+      const s0 = ss[lo];
+      const s1 = lo === n - 1 ? this.totalLength : ss[lo + 1];
+      const t = THREE.MathUtils.clamp((s - s0) / Math.max(1e-6, s1 - s0), 0, 1);
+      outPos.lerpVectors(pts[lo], pts[next], t);
+      if (outTan) {
+        outTan.subVectors(pts[next], pts[lo]);
+        const l = outTan.length();
+        if (l > 1e-6) outTan.multiplyScalar(1 / l);
+      }
+      return outPos;
     }
   }
 
@@ -730,8 +959,80 @@ export function concatClosedEdges(
       u: gs / totalLength,
     };
   }
+  // Concatenate exact 3D polygonal contact-wire chord vertices verbatim (no resampling loss at corners/seams!)
+  const wireAnchorSs: number[] = [];
+  const wireAnchorPts: THREE.Vector3[] = [];
+  for (let ei = 0; ei < edges.length; ei++) {
+    const ed = edges[ei];
+    const baseS = spans[ei].startS;
+    if (ed.wireAnchorSs.length >= 2 && ed.wireAnchorPts.length === ed.wireAnchorSs.length) {
+      for (let k = 0; k < ed.wireAnchorSs.length; k++) {
+        const gs = baseS + ed.wireAnchorSs[k];
+        if (gs >= totalLength - 1e-4 && wireAnchorSs.length > 0) continue;
+        if (wireAnchorSs.length === 0 || gs > wireAnchorSs[wireAnchorSs.length - 1] + 1e-4) {
+          wireAnchorSs.push(gs);
+          wireAnchorPts.push(ed.wireAnchorPts[k].clone());
+        }
+      }
+    }
+  }
   const spline = new TrackSpline([], route, {
-    precomputed: { samples, totalLength, step, isOpen: false },
+    precomputed: { samples, totalLength, step, isOpen: false, wireAnchorSs, wireAnchorPts },
   });
   return { spline, spans };
+}
+
+/**
+ * Build an exact reversed copy of an open TrackSpline so a bidirectional single-track
+ * line shares the identical rail centerline and straight-chord overhead contact wire.
+ */
+export function reverseTrackSpline(src: TrackSpline, route: RouteSpec): TrackSpline {
+  const n = src.count;
+  const totalLength = src.totalLength;
+  const samples: TrackSample[] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = src.sampleAtIndex(n - 1 - i);
+    const s = totalLength - a.s;
+    samples[i] = {
+      s,
+      u: totalLength > 0 ? s / totalLength : 0,
+      basePos: a.basePos.clone(),
+      pos: a.pos.clone(),
+      forward: a.forward.clone().negate(),
+      right: a.right.clone().negate(),
+      up: a.up.clone(),
+      roll: -a.roll,
+      dx: -a.dx,
+      dy: a.dy,
+      roughness: a.roughness,
+      pitch: -a.pitch,
+      curvature: -a.curvature,
+      surface: a.surface,
+      zone: a.zone,
+      speedLimit: a.speedLimit,
+      wireY: a.wireY,
+      wireDx: -a.wireDx,
+      jointIndex: a.jointIndex,
+    };
+  }
+  const revAnchors = src.wireAnchorSs.length >= 2
+    ? src.wireAnchorSs.slice().reverse().map((s) => totalLength - s)
+    : undefined;
+  const revPts = src.wireAnchorPts.length >= 2
+    ? src.wireAnchorPts.slice().reverse().map((p) => p.clone())
+    : undefined;
+  const revPoles = src.poleAnchorSs.length > 0
+    ? src.poleAnchorSs.slice().reverse().map((s) => totalLength - s)
+    : undefined;
+  return new TrackSpline([], route, {
+    precomputed: {
+      samples,
+      totalLength,
+      step: src.step,
+      isOpen: src.isOpen,
+      wireAnchorSs: revAnchors,
+      wireAnchorPts: revPts,
+      poleAnchorSs: revPoles,
+    },
+  });
 }

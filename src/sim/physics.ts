@@ -56,6 +56,7 @@ const ZONE_LABELS: Record<ZoneType, string> = {
   highway: 'Шоссе М-4',
   village: 'д. Луговая',
   alley: 'Торговый переулок',
+  temple: 'Горный храм',
 };
 
 const FAULT_META: Record<ServiceFaultType, { title: string; duration: number }> = {
@@ -70,6 +71,7 @@ const GRAVITY = 9.81;
 export function getBogieOffsets(tramId: TramId): number[] {
   switch (tramId) {
     case 'tk01':
+    case 'tk01a':
       return [2.2, 8.8];
     case 'ts02':
       return [2.2, 9.6, 17.0];
@@ -592,7 +594,7 @@ export class TramPhysics {
 
     // --- Pantograph / current collector spring-damper & contact-wire dynamics ---
     {
-      const isTrolleyPole = spec.id === 'tk01' || spec.id === 'tk01_sme' || spec.id === 'ts02';
+      const isTrolleyPole = spec.id === 'tk01' || spec.id === 'tk01a' || spec.id === 'tk01_sme' || spec.id === 'ts02';
       if (state.freeRoam && state.pantographDewired) {
         state.pantographDewired = false;
         state.pantographDewireSide = 0;

@@ -984,7 +984,7 @@ export class SimUI {
     }
     this.sysPanto.classList.toggle('active', state.pantographTarget && state.pantographContact && !state.freeRoam);
     this.sysPanto.classList.toggle('warn', !state.freeRoam && (!state.pantographTarget || !state.pantographContact));
-    const isPoleTram = spec.id === 'tk01' || spec.id === 'tk01_sme' || spec.id === 'ts02';
+    const isPoleTram = spec.id === 'tk01' || spec.id === 'tk01a' || spec.id === 'tk01_sme' || spec.id === 'ts02';
     const pantoLabel = state.freeRoam
       ? 'Сложен'
       : state.pantographDewired

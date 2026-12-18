@@ -28,6 +28,7 @@ export const NO_SIGNAL_ZONES: ReadonlySet<ZoneType> = new Set<ZoneType>([
   'highway',
   'village',
   'alley',
+  'temple',
 ]);
 
 /** Shared Karna Bridge geometry constants (central east-west river spine, Route 4) */
@@ -68,6 +69,38 @@ export const CANAL_BRIDGE = {
   waterY: -2.4,
   peakY: 2.25,
 };
+
+/** Sacred Surya Mandir mountain summit (Route 14 bidirectional single-track forest line) */
+export const TEMPLE_MOUNTAIN = {
+  summitX: -1240,
+  summitZ: -2042,
+  peakY: 26.5,
+  plateauR: 96,
+  slopeLen: 1020,
+  forkX: -440,
+  forkZ: -1085,
+  entryZ: -1968,
+} as const;
+
+/** Smooth mountain elevation for Route 14 ascent & summit plateau (0 across city/NW/cor_nw/river) */
+export function getTempleElevation(x: number, z: number): number {
+  if (z >= -1080 || x >= -240) return 0;
+  const dx = x - TEMPLE_MOUNTAIN.summitX;
+  const dz = z - TEMPLE_MOUNTAIN.summitZ;
+  const d = Math.hypot(dx, dz);
+  let h = 0;
+  if (d <= TEMPLE_MOUNTAIN.plateauR) {
+    h = TEMPLE_MOUNTAIN.peakY;
+  } else {
+    const t = Math.max(0, Math.min(1, 1 - (d - TEMPLE_MOUNTAIN.plateauR) / TEMPLE_MOUNTAIN.slopeLen));
+    const smooth = t * t * (3 - 2 * t);
+    h = smooth * TEMPLE_MOUNTAIN.peakY;
+  }
+  const fz = Math.max(0, Math.min(1, (-1080 - z) / 110));
+  const fx = Math.max(0, Math.min(1, (-240 - x) / 140));
+  const fade = fz * fz * (3 - 2 * fz) * (fx * fx * (3 - 2 * fx));
+  return h * fade;
+}
 
 /** Grand woodland lake encircled by the expanded single-track forest line (Route 12) */
 export const FOREST_LAKE = {
@@ -288,6 +321,17 @@ export function classifyRoutePoint(
     }
     return { surface: 'asphalt', zone: 'colonial', speedLimit: 26, wear: 1.15 };
   }
+  // Mountain temple single-track line (Route 14): shady forest ascent & summit temple plateau, 0 signals!
+  if (routeId === 'route14') {
+    if (z > -1072) {
+      return { surface: 'cobble', zone: 'colonial', speedLimit: 24, wear: 1.1 };
+    }
+    const dSum = Math.hypot(x - TEMPLE_MOUNTAIN.summitX, z - TEMPLE_MOUNTAIN.summitZ);
+    if (dSum <= 108) {
+      return { surface: 'grass', zone: 'temple', speedLimit: 14, wear: 1.15 };
+    }
+    return { surface: 'grass', zone: 'forest', speedLimit: 28, wear: 1.28 };
+  }
 
   // Suburban route №31 (Шоссе М-4 -> д. Луговая): dedicated grass/ballast right-of-way, zero signals
   if (routeId === 'route31') {
@@ -458,6 +502,30 @@ export const ROUTE_SPECS: Record<RouteId, RouteSpec> = {
     aiTramCount: 1,
     carCount: 0,
   },
+  route14: {
+    id: 'route14',
+    number: '14',
+    name: 'Парк Раджбаг — Храм Сурья-Мандир',
+    shortName: '№14 · Храм на горе',
+    subtitle: 'Тенистый лес · Однопутка ↔ · Индийский храм',
+    difficulty: 'Средняя',
+    description:
+      'Живописный горный маршрут через густой тенистый лес по одной общей колее в обе стороны к вершине горы с индийским храмом Сурья-Мандир и панорамным видом на Карнапур. При выборе маршрута ИИ-трамваи на линию не выходят.',
+    hasBridge: true,
+    isDogbone: false,
+    isSingleTrack: true,
+    noAiWhenSelected: true,
+    baseWear: 1.24,
+    spawnU: 0.02,
+    defaultWeather: 'sunset',
+    controlPoints: [],
+    segments: [],
+    stops: [],
+    signals: [],
+    badges: ['Однопутка ↔', 'Храм на горе', '~9.0 км'],
+    aiTramCount: 1,
+    carCount: 0,
+  },
   route1: {
     id: 'route1',
     number: '1',
@@ -573,6 +641,7 @@ export const ROUTE_SPECS: Record<RouteId, RouteSpec> = {
 export const ROUTE_ORDER: RouteId[] = [
   'route4',
   'route12',
+  'route14',
   'route31',
   'route9',
   'route1',
