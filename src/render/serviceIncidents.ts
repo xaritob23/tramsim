@@ -197,6 +197,7 @@ const _smp: TrackSample = {
   zone: 'esplanade',
   speedLimit: 30,
   wireY: 5.55,
+  wireDx: 0,
   jointIndex: 0,
 };
 const _sparkOut = new THREE.Vector3();

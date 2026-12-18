@@ -111,6 +111,12 @@ export function mergeStaticGroup(
       }
     }
     if (dynamicRoots && isDescendantOfAny(mesh, dynamicRoots)) return;
+    // Never merge meshes hidden via .visible = false on themselves or an ancestor (e.g. stowed service cones/crew)
+    let visCur: THREE.Object3D | null = mesh;
+    while (visCur && visCur !== root) {
+      if (!visCur.visible) return;
+      visCur = visCur.parent;
+    }
 
     const mat = mesh.material;
     const cast = disableShadows ? false : mesh.castShadow;

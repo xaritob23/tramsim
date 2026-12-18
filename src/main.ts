@@ -862,6 +862,7 @@ class KarnapurTramSim {
 
   private returnToMenu(): void {
     this.mode = 'menu';
+    this.audio.silenceAll(0.04);
     this.input.setFreeCamMode(false);
     this.input.setFreeDriveMode(false);
     if (this.state) this.state.freeRoam = false;
@@ -883,6 +884,7 @@ class KarnapurTramSim {
     this.ui.setMode(this.mode);
     this.input.setActive(!paused);
     if (paused) {
+      this.audio.silenceAll(0.05);
       this.ui.updatePauseSummary(
         this.state,
         TRAM_SPECS[this.selectedTram],
@@ -2354,6 +2356,7 @@ class KarnapurTramSim {
           this.previewDoorWarning
         );
       }
+      this.audio.update(null, this.weather.current, true);
       this.updateCamera(dt);
       this.renderer.render(this.previewWorld.scene, this.camera);
       return;

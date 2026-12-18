@@ -244,7 +244,7 @@ const _tmpPoleSample: TrackSample = {
   basePos: new THREE.Vector3(), pos: new THREE.Vector3(),
   forward: new THREE.Vector3(0, 0, -1), right: new THREE.Vector3(1, 0, 0), up: new THREE.Vector3(0, 1, 0),
   roll: 0, pitch: 0, dx: 0, dy: 0, roughness: 0, curvature: 0,
-  surface: 'asphalt', zone: 'esplanade', speedLimit: 30, wireY: 5.55, jointIndex: 0,
+  surface: 'asphalt', zone: 'esplanade', speedLimit: 30, wireY: 5.55, wireDx: 0, jointIndex: 0,
 };
 
 function buildBasisQuat(
@@ -568,7 +568,7 @@ function buildBowCollector(roofY: number, zPos: number): CollectorRig {
   base.position.y = 0.06;
   pivot.add(base);
 
-  const armLen = 2.65;
+  const armLen = 2.86;
   const arm = new THREE.Group();
   arm.position.set(0, 0.12, 0);
   pivot.add(arm);
@@ -3109,16 +3109,19 @@ export function buildTram(
     if (c.collector) dyn.add(c.collector.pivot);
     // Keep reworked TramLightRig dynamic on BOTH player and AI trams so halos/pools/beams animate & toggle cleanly!
     if (c.lightRig) dyn.add(c.lightRig.root);
-    if (isPlayer) {
+    // Keep doors dynamic on passenger AI trams too (each leaf pre-merged) so they open/close cleanly at stops!
+    if (isPlayer || !spec.isService) {
       for (const d of c.doors) {
-        if (d.innerLeaf) mergeStaticGroup(d.innerLeaf);
-        mergeStaticGroup(d.mesh, d.innerLeaf ? new Set([d.innerLeaf]) : undefined);
+        if (d.innerLeaf) mergeStaticGroup(d.innerLeaf, undefined, { disableShadows: !isPlayer });
+        mergeStaticGroup(d.mesh, d.innerLeaf ? new Set([d.innerLeaf]) : undefined, { disableShadows: !isPlayer });
         dyn.add(d.mesh);
         if (d.innerLeaf) dyn.add(d.innerLeaf);
         if (d.crankArms) {
           for (const arm of d.crankArms) dyn.add(arm);
         }
       }
+    }
+    if (isPlayer) {
       for (const w of c.wipers) dyn.add(w);
       if (c.controllerLever) dyn.add(c.controllerLever);
       if (c.speedNeedle) dyn.add(c.speedNeedle);
@@ -3139,14 +3142,25 @@ export function buildTram(
       if (c.salon) {
         for (const p of c.salon.passengers) dyn.add(p.group);
       }
-    } else if (c.salon) {
-      // On AI trams, bake visible passengers & closed doors straight into the merged carbody!
-      for (let pi = 0; pi < c.salon.passengers.length; pi++) {
-        const p = c.salon.passengers[pi];
-        if (pi >= 2) p.group.parent?.remove(p.group);
-        else p.group.visible = true;
+    } else {
+      // On moving AI service trams, remove deployed roadside cones & repair crew completely (never slide along the rails!)
+      if (c.serviceRig) {
+        c.serviceRig.deployedConesGroup.parent?.remove(c.serviceRig.deployedConesGroup);
+        c.serviceRig.groundCrewGroup.parent?.remove(c.serviceRig.groundCrewGroup);
+        c.serviceRig.linemanGroup.parent?.remove(c.serviceRig.linemanGroup);
+        c.serviceRig.floodCone?.parent?.remove(c.serviceRig.floodCone);
+        c.serviceRig.floodSpot?.parent?.remove(c.serviceRig.floodSpot);
+        c.serviceRig = undefined;
       }
-      c.salon = undefined;
+      if (c.salon) {
+        // Bake 2 visible seated passengers straight into the merged AI carbody
+        for (let pi = 0; pi < c.salon.passengers.length; pi++) {
+          const p = c.salon.passengers[pi];
+          if (pi >= 2) p.group.parent?.remove(p.group);
+          else p.group.visible = true;
+        }
+        c.salon = undefined;
+      }
     }
     mergeStaticGroup(c.group, dyn, { disableShadows: !isPlayer });
   }
@@ -3200,6 +3214,7 @@ const _tmpSample: TrackSample = {
   zone: 'esplanade',
   speedLimit: 30,
   wireY: WIRE_BASE_HEIGHT,
+  wireDx: 0,
   jointIndex: 0,
 };
 
@@ -3231,6 +3246,7 @@ const _freeState = {
   steer: 0,
   headOffset: 5.9,
   wireY: 4.15,
+  wireDx: 0,
 };
 
 const _freeTrackProxy: TrackPoseSource = {
@@ -3552,7 +3568,11 @@ export function updateTramPose(
     if (car.serviceRig) {
       const sr = car.serviceRig;
       const tp = service ? THREE.MathUtils.clamp(service.towerProgress, 0, 1) : 0;
-      const liftY = tp * sr.towerMaxLift;
+      const localWireClear = ((_bogieWireYs[car.frontBogieIdx] + _bogieWireYs[car.rearBogieIdx]) * 0.5) - car.group.position.y;
+      const safeMaxLift = Number.isFinite(localWireClear)
+        ? THREE.MathUtils.clamp(localWireClear - 4.48, 0.25, sr.towerMaxLift)
+        : sr.towerMaxLift;
+      const liftY = tp * safeMaxLift;
       sr.towerLiftGroup.position.y = liftY;
       sr.ramPiston.scale.y = 0.9 + liftY;
       sr.ramPiston.position.y = 3.25 - 0.45 + liftY * 0.5;
@@ -3614,7 +3634,11 @@ export function updateTramPose(
     // Update current collector with exact IK, stowage travel & dynamic spring bounce!
     if (car.collector) {
       const col = car.collector;
-      const wireY = (_bogieWireYs[car.frontBogieIdx] + _bogieWireYs[car.rearBogieIdx]) * 0.5;
+      const bSpanZ = car.frontBogieLocalZ - car.rearBogieLocalZ;
+      const colFrac = Math.abs(bSpanZ) > 0.2
+        ? THREE.MathUtils.clamp((col.pivot.position.z - car.rearBogieLocalZ) / bSpanZ, -0.35, 1.35)
+        : 0.5;
+      const wireY = THREE.MathUtils.lerp(_bogieWireYs[car.rearBogieIdx], _bogieWireYs[car.frontBogieIdx], colFrac);
       const pivotWorldY = car.group.position.y + col.pivot.position.y;
       const isSingleArm = col.type === 'pantograph' && (col.pantoVariant === 'single_arm' || (!col.pantoLowerB && Boolean(col.pantoLowerA)));
       const stowedDy = isSingleArm ? 0.39 : col.type === 'pantograph' ? 0.40 : col.type === 'bow' ? 0.34 : 0.28;
@@ -3720,12 +3744,20 @@ export function updateTramPose(
           let wireS = pivotS - Math.sqrt(Math.max(0.35, armLen * armLen - estDy * estDy));
           for (let iter = 0; iter < 3; iter++) {
             track.sample(wireS, _tmpPoleSample);
-            _wireWorld.set(_tmpPoleSample.basePos.x, _tmpPoleSample.wireY - tipOffY, _tmpPoleSample.basePos.z);
+            _wireWorld.set(
+              _tmpPoleSample.basePos.x + _tmpPoleSample.right.x * _tmpPoleSample.wireDx,
+              _tmpPoleSample.wireY - tipOffY,
+              _tmpPoleSample.basePos.z + _tmpPoleSample.right.z * _tmpPoleSample.wireDx
+            );
             const dist = _hingeWorld.distanceTo(_wireWorld);
             wireS += (dist - armLen) * 0.92;
           }
           track.sample(wireS, _tmpPoleSample);
-          _wireWorld.set(_tmpPoleSample.basePos.x, _tmpPoleSample.wireY - tipOffY, _tmpPoleSample.basePos.z);
+          _wireWorld.set(
+            _tmpPoleSample.basePos.x + _tmpPoleSample.right.x * _tmpPoleSample.wireDx,
+            _tmpPoleSample.wireY - tipOffY,
+            _tmpPoleSample.basePos.z + _tmpPoleSample.right.z * _tmpPoleSample.wireDx
+          );
           // Apply dynamic vertical contact bounce onto tracked wire height
           const dynBounce = pantoBounceM + aiFlutter;
           _wireWorld.y += dynBounce * THREE.MathUtils.clamp(pantoPos, 0, 1);
@@ -3881,7 +3913,7 @@ export function updateTramPose(
           attr.needsUpdate = true;
         }
       } else if (col.arm) {
-        const sinElev = THREE.MathUtils.clamp((dy - 0.16) / col.armLen, 0.025, 0.88);
+        const sinElev = THREE.MathUtils.clamp((dy - 0.16) / col.armLen, 0.025, 0.94);
         // Negative X rotation lifts +Z trailing pole upward!
         col.arm.rotation.x = -Math.asin(sinElev);
       }

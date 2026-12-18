@@ -23,6 +23,12 @@ interface AiTram {
   baseSpeed: number;
   speed: number;
   passengerRatio: number;
+  /** Ideal headS positions of passenger stops along this AI tram's track (empty for service tram / oncoming-only) */
+  stopSList: number[];
+  lastStopIdx: number;
+  dwellTimer: number;
+  doorProgress: number;
+  doorClosing: boolean[];
 }
 
 interface RoadVehicle {
@@ -668,6 +674,7 @@ const _tmpSmp: TrackSample = {
   zone: 'esplanade',
   speedLimit: 30,
   wireY: 5.5,
+  wireDx: 0,
   jointIndex: 0,
 };
 
@@ -732,6 +739,18 @@ export function createSharedTrafficSystem(
         startS = tramTrack.wrapS(startS + 95);
       }
       occupiedTramPos.push(tramTrack.sample(startS, _tmpSmp).basePos.clone());
+      const stopSList =
+        isSameTrack && !tSpec.isService
+          ? route.stops.map((st) => tramTrack.wrapS((st.s ?? 0) + tSpec.lengthM * 0.36))
+          : [];
+      // If spawned right inside a stop zone, skip that stop once so it does not slam brakes on frame 1
+      let initLastStop = -1;
+      for (let si = 0; si < stopSList.length; si++) {
+        if (Math.abs(tramTrack.signedDist(startS, stopSList[si])) < 14) {
+          initLastStop = si;
+          break;
+        }
+      }
       aiTrams.push({
         tramId: id,
         routeId,
@@ -742,6 +761,11 @@ export function createSharedTrafficSystem(
         baseSpeed: route.isSingleTrack ? 4.8 : 5.4 + (poolCursor % 3) * 1.15,
         speed: 4.5,
         passengerRatio: 0.25 + ((poolCursor * 0.19) % 0.55),
+        stopSList,
+        lastStopIdx: initLastStop,
+        dwellTimer: 0,
+        doorProgress: 0,
+        doorClosing: Array.from({ length: tSpec.doorCount }, () => false),
       });
     }
 
@@ -933,8 +957,60 @@ export function createSharedTrafficSystem(
         }
       }
 
-      ai.speed = THREE.MathUtils.lerp(ai.speed, targetSpd, Math.min(1, cdt * 2.2));
+      // Passenger stop approach, smooth braking, dwell & door cycle (skipped for service tram)
+      let wantDoorsOpen = false;
+      if (ai.stopSList.length > 0) {
+        // Clear lastStopIdx once the tram has moved cleanly past the served stop
+        if (ai.lastStopIdx >= 0 && Math.abs(ai.track.signedDist(ai.s, ai.stopSList[ai.lastStopIdx])) > 26) {
+          ai.lastStopIdx = -1;
+        }
+        if (ai.dwellTimer > 0) {
+          ai.dwellTimer = Math.max(0, ai.dwellTimer - cdt);
+          targetSpd = 0;
+          wantDoorsOpen = ai.dwellTimer > 1.85;
+        } else if (ai.doorProgress > 0.02) {
+          // Wait until doors finish closing before pulling away
+          targetSpd = 0;
+        } else {
+          let nearestIdx = -1;
+          let nearestFwd = 40;
+          for (let si = 0; si < ai.stopSList.length; si++) {
+            if (si === ai.lastStopIdx) continue;
+            const d = ai.track.forwardDist(ai.s, ai.stopSList[si]);
+            if (d < nearestFwd) {
+              nearestFwd = d;
+              nearestIdx = si;
+            }
+          }
+          if (nearestIdx >= 0) {
+            if (nearestFwd <= 1.8 && ai.speed < 0.75) {
+              ai.speed = 0;
+              targetSpd = 0;
+              ai.lastStopIdx = nearestIdx;
+              ai.dwellTimer = 5.4 + ((nearestIdx + i) % 3) * 1.1;
+              wantDoorsOpen = true;
+            } else {
+              // Comfortable ~1.05 m/s^2 deceleration curve to the stop marker
+              const brakeSpd = Math.sqrt(Math.max(0, 2 * 1.05 * Math.max(0, nearestFwd - 0.9)));
+              targetSpd = Math.min(targetSpd, brakeSpd);
+            }
+          }
+        }
+      }
+
+      const accelRate = targetSpd < ai.speed ? 3.2 : 1.9;
+      ai.speed = THREE.MathUtils.lerp(ai.speed, targetSpd, Math.min(1, cdt * accelRate));
+      if (targetSpd === 0 && ai.speed < 0.08) ai.speed = 0;
       ai.s = ai.track.wrapS(ai.s + ai.speed * cdt);
+
+      const doorTarget = wantDoorsOpen && ai.speed < 0.15 ? 1 : 0;
+      if (ai.doorProgress < doorTarget) {
+        ai.doorProgress = Math.min(1, ai.doorProgress + cdt * 0.68);
+        ai.doorClosing.fill(false);
+      } else if (ai.doorProgress > doorTarget) {
+        ai.doorProgress = Math.max(0, ai.doorProgress - cdt * 0.56);
+        ai.doorClosing.fill(true);
+      }
 
       const rough = smp.roughness;
       if (cameraPos) {
@@ -950,7 +1026,7 @@ export function createSharedTrafficSystem(
         ai.track,
         ai.s,
         ai.speed,
-        0,
+        ai.doorProgress,
         lightsOn,
         0,
         ai.speed > 1 ? 2 : 0,
@@ -959,7 +1035,9 @@ export function createSharedTrafficSystem(
         cdt,
         darkness,
         undefined,
-        ai.passengerRatio
+        ai.passengerRatio,
+        0,
+        ai.doorClosing
       );
     }
 

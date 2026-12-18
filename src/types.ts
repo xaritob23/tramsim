@@ -178,6 +178,8 @@ export interface TrackSample {
   zone: ZoneType;
   speedLimit: number;
   wireY: number;
+  /** Lateral contact-wire stagger/crookedness offset along `right` (m; 0 at bridges, turnouts & depots) */
+  wireDx: number;
   /** True near a major degraded rail joint seam */
   jointIndex: number;
 }

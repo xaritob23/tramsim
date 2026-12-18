@@ -552,38 +552,7 @@ function buildCatenary(
       });
   const wireMat = new THREE.LineBasicMaterial({ color: '#1b1a18' });
 
-  // Main sagging contact wire along track centerline
-  const wirePts: THREE.Vector3[] = [];
-  for (let i = 0; i < track.count; i += 2) {
-    const s = track.samples[i];
-    wirePts.push(new THREE.Vector3(s.basePos.x, s.wireY, s.basePos.z));
-  }
-  if (track.isOpen) {
-    const last = track.samples[track.count - 1];
-    wirePts.push(new THREE.Vector3(last.basePos.x, last.wireY, last.basePos.z));
-  } else {
-    wirePts.push(wirePts[0].clone());
-  }
-  const wireGeo = new THREE.BufferGeometry().setFromPoints(wirePts);
-  root.add(new THREE.Line(wireGeo, wireMat));
-
-  // Secondary messenger wire above contact wire
-  const msgPts: THREE.Vector3[] = [];
-  for (let i = 0; i < track.count; i += 4) {
-    const s = track.samples[i];
-    const poleFrac = (s.s % track.poleSpacing) / track.poleSpacing;
-    const msgY = s.basePos.y + 6.32 - Math.sin(poleFrac * Math.PI) * 0.42;
-    msgPts.push(new THREE.Vector3(s.basePos.x, msgY, s.basePos.z));
-  }
-  if (track.isOpen) {
-    const last = track.samples[track.count - 1];
-    msgPts.push(new THREE.Vector3(last.basePos.x, last.basePos.y + 6.32, last.basePos.z));
-  } else {
-    msgPts.push(msgPts[0].clone());
-  }
-  root.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(msgPts), wireMat));
-
-  // Poles, bracket arms, streetlamp brackets, cobra housings & sodium bulbs (all physically joined to tilted poles!)
+  // Poles, cantilever arms, steady arms, messenger posts, insulators, streetlamps & droppers
   const poleMatrices: THREE.Matrix4[] = [];
   const armMatrices: THREE.Matrix4[] = [];
   const hoodMatrices: THREE.Matrix4[] = [];
@@ -619,8 +588,98 @@ function buildCatenary(
     armMatrices.push(dummy.matrix.clone());
   };
 
-  for (let p = 0; p < track.poleCount; p++) {
-    const smp = track.sample(p * track.poleSpacing);
+  const MSG_CLEARANCE_BASE = 0.72; // Nominal messenger wire height above contact wire
+  // Deterministic helper for per-support messenger clearance & span wear (matches pole anchors & wire vertices 0.00 mm!)
+  const supportHash = (sVal: number, salt: number): number => {
+    const x = Math.sin(sVal * 0.371 + track.totalLength * 0.019 + salt * 91.7) * 43758.5453123;
+    return (x - Math.floor(x)) * 2 - 1; // [-1, 1]
+  };
+  const zoneWearFactor = (sm: TrackSample): number => {
+    if (sm.surface === 'bridge' || sm.surface === 'canal_bridge' || sm.zone === 'bridge' || sm.zone === 'depot') return 0.15;
+    if (sm.zone === 'bazaar' || sm.zone === 'alley' || sm.zone === 'docks' || sm.zone === 'forest' || sm.zone === 'village' || sm.zone === 'canal') return 1.25;
+    if (sm.zone === 'esplanade' || sm.zone === 'highway') return 0.7;
+    return 1.0;
+  };
+  const msgClearanceAt = (sVal: number, sm: TrackSample): number => {
+    const endFade = track.isOpen ? Math.min(1, sVal / 24, (track.totalLength - sVal) / 24) : 1;
+    if (endFade <= 0.01 || sm.surface === 'bridge' || sm.surface === 'canal_bridge' || sm.zone === 'depot') {
+      return MSG_CLEARANCE_BASE;
+    }
+    const wk = zoneWearFactor(sm);
+    // Beat-up varying clearance: 0.48 m .. 0.94 m (clamped so pole top clears messenger wire on tall spans)
+    const raw = MSG_CLEARANCE_BASE + supportHash(sVal, 2.3) * 0.22 * wk * endFade;
+    const headRoom = Math.max(0.46, 6.72 - (sm.wireY - sm.basePos.y));
+    return THREE.MathUtils.clamp(raw, 0.48, Math.min(0.94, headRoom));
+  };
+
+  // Build polygonal anchor list: one registration node at every pole spacing, plus curve/grade/slack subdivisions
+  // so contact wire runs in crisp straight tensioned chords (~28 m on straights, ~8-14 m on curves) that break
+  // visibly in height & stagger at beat-up poles — just like worn real-world tram catenary!
+  interface WireAnchor {
+    s: number;
+    hasPole: boolean;
+    wirePt: THREE.Vector3;
+    msgPt: THREE.Vector3;
+    wear: number;
+    curvature: number;
+    rightX: number;
+    rightZ: number;
+  }
+  const makeAnchor = (s: number, hasPole: boolean): WireAnchor => {
+    const sc = Math.min(s, track.totalLength);
+    const sm = track.sample(sc);
+    const wy = sm.wireY;
+    const wx = sm.basePos.x + sm.right.x * sm.wireDx;
+    const wz = sm.basePos.z + sm.right.z * sm.wireDx;
+    const mc = msgClearanceAt(sc, sm);
+    return {
+      s,
+      hasPole,
+      wirePt: new THREE.Vector3(wx, wy, wz),
+      msgPt: new THREE.Vector3(wx, wy + mc, wz),
+      wear: zoneWearFactor(sm),
+      curvature: sm.curvature,
+      rightX: sm.right.x,
+      rightZ: sm.right.z,
+    };
+  };
+
+  const anchors: WireAnchor[] = [];
+  const subdivideSpan = (s0: number, isPole0: boolean, s1: number, depth: number) => {
+    const len = s1 - s0;
+    if (len > 8.5 && depth < 4) {
+      const a0 = track.sample(s0);
+      const a1 = track.sample(Math.min(s1, track.totalLength));
+      const midS = (s0 + s1) * 0.5;
+      const am = track.sample(midS);
+      const x0 = a0.basePos.x + a0.right.x * a0.wireDx;
+      const z0 = a0.basePos.z + a0.right.z * a0.wireDx;
+      const x1 = a1.basePos.x + a1.right.x * a1.wireDx;
+      const z1 = a1.basePos.z + a1.right.z * a1.wireDx;
+      const xm = am.basePos.x + am.right.x * am.wireDx;
+      const zm = am.basePos.z + am.right.z * am.wireDx;
+      const latSag = Math.hypot(xm - (x0 + x1) * 0.5, zm - (z0 + z1) * 0.5);
+      const vertSag = Math.abs(am.wireY - (a0.wireY + a1.wireY) * 0.5);
+      // Normal worn sloped spans stay 1 crisp straight chord; curves & heavily slackened spans (> 6.5 cm) kink cleanly
+      if (latSag > 0.26 || vertSag > 0.065) {
+        subdivideSpan(s0, isPole0, midS, depth + 1);
+        subdivideSpan(midS, false, s1, depth + 1);
+        return;
+      }
+    }
+    anchors.push(makeAnchor(s0, isPole0));
+  };
+
+  const placedPoles: { s: number; pullPt: THREE.Vector3; sideSign: number }[] = [];
+  const poleAnchorMap = new Map<number, WireAnchor>();
+  const h = 7.4;
+
+  // 1. Place weathered leaning poles and assemble crooked-yet-sealed cantilevers, repair hardware, steady arms & messenger posts
+  const effPoleCount = Math.min(track.poleCount, Math.ceil(track.totalLength / Math.max(1, track.poleSpacing)));
+  for (let p = 0; p < effPoleCount; p++) {
+    const pS = p * track.poleSpacing;
+    if (pS > track.totalLength - 0.1) break;
+    const smp = track.sample(pS);
     const isBridge = smp.surface === 'bridge' || smp.surface === 'canal_bridge';
     const rawOffset = typeof poleOffsetRight === 'function' ? poleOffsetRight(smp) : poleOffsetRight;
     const effOffset = smp.surface === 'viaduct' ? 7.35 : rawOffset;
@@ -628,65 +687,157 @@ function buildCatenary(
     const pz = smp.basePos.z + smp.right.z * effOffset;
     if (skipPolesPredicate && skipPolesPredicate(smp, px, pz)) continue;
     const py = smp.basePos.y;
-    const h = 7.4;
 
     if (!isBridge) {
-      dummy.position.set(px, py + h * 0.5, pz);
+      const wk = zoneWearFactor(smp);
+      const towardTrack = effOffset >= 0 ? -1 : 1; // -1 when pole sits on +X (right), +1 when on -X (left)
+      const outDir = -towardTrack;
+      // Uneven ground settlement (pole slightly sunk into soft verge) while keeping height safe for high wire
+      const poleSink = (rng() - 0.55) * 0.24 * wk;
+      const effPy = py + poleSink;
+
+      dummy.position.set(px, effPy + h * 0.5, pz);
       negFwd.copy(smp.forward).negate();
       m4.makeBasis(smp.right, WORLD_UP, negFwd);
       dummy.quaternion.setFromRotationMatrix(m4);
-      // Authentic gently leaning Karnapur iron poles
-      dummy.rotateZ((rng() - 0.5) * 0.055);
-      dummy.rotateX((rng() - 0.5) * 0.04);
+
+      // Pronounced worn leaning: allow heavier lean AWAY from track (up to ~5.5 deg, rare ~6.5 deg),
+      // while capping lean TOWARD narrow tracks so no pole shaft ever intrudes on tram clearance!
+      const extraLean = rng() < 0.12 * wk ? 1.55 : 1.0;
+      const maxToward = Math.abs(effOffset) < 4.2 ? 0.022 : 0.052;
+      const maxAway = Math.min(0.115, 0.072 * wk * extraLean);
+      const rawTilt = (rng() - 0.36) * 2; // biased slightly outward (pulled by wire/ground slump)
+      // In local basis (right, up, -fwd): rotateZ(+a) tilts +Y toward -right (towardTrack when effOffset > 0)
+      const signedOutward = rawTilt >= 0 ? Math.min(maxAway, rawTilt * maxAway) : Math.max(-maxToward, rawTilt * maxToward);
+      const rotZ = effOffset >= 0 ? -signedOutward : signedOutward;
+      const rotX = (rng() - 0.5) * 0.088 * wk * (extraLean > 1 ? 1.25 : 1.0);
+      dummy.rotateZ(rotZ);
+      dummy.rotateX(rotX);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       poleM4.copy(dummy.matrix);
       poleMatrices.push(poleM4.clone());
 
-      // Helper to evaluate exact world point on the tilted pole axis at height yAboveBase (0..h)
+      // Exact world point on the tilted pole axis at height yAboveBase (0..h above effPy)
       const poleAt = (yAboveBase: number, out: THREE.Vector3) =>
-        out.set(0, yAboveBase - h * 0.5, 0).applyMatrix4(poleM4);
+        out.set(0, THREE.MathUtils.clamp(yAboveBase, 0.2, h - 0.05) - h * 0.5, 0).applyMatrix4(poleM4);
 
-      const towardTrack = effOffset >= 0 ? -1 : 1;
-      // Cantilever arm reaching directly from tilted pole shaft out past track centerline (0 mm gap!)
-      poleAt(5.75, _ptA);
-      _ptB.set(
-        smp.basePos.x + smp.right.x * (towardTrack * 0.45),
-        py + 5.75,
-        smp.basePos.z + smp.right.z * (towardTrack * 0.45)
-      );
-      pushBeam(_ptA, _ptB, 1.0, 1.0);
+      const wx = smp.basePos.x + smp.right.x * smp.wireDx;
+      const wz = smp.basePos.z + smp.right.z * smp.wireDx;
+      const wirePt = new THREE.Vector3(wx, smp.wireY, wz);
+      const msgClear = msgClearanceAt(pS, smp);
+      const msgPt = new THREE.Vector3(wx, smp.wireY + msgClear, wz);
 
-      // Diagonal stay brace anchoring cantilever arm up to tilted pole shaft
-      if (!isForestWood) {
-        const braceMid = _ptA.clone().lerp(_ptB, 0.48);
-        poleAt(6.42, _ptA);
-        pushBeam(_ptA, braceMid, 0.55, 0.55);
+      // Varying cantilever clearance above wire & slightly slipped/crooked collar height on the pole shaft
+      const armClear = THREE.MathUtils.clamp(0.24 + rng() * 0.22, 0.22, msgClear - 0.14);
+      const armY = smp.wireY + armClear;
+      const collarSlip = (rng() - 0.52) * 0.44 * wk;
+      const attachLocalY = THREE.MathUtils.clamp(armY - effPy + collarSlip, 4.75, 6.45);
+
+      // Crooked/sloped cantilever tube from exact tilted pole shaft strictly through armWirePt (0 mm gap!)
+      const armRoot = poleAt(attachLocalY, new THREE.Vector3());
+      const armWirePt = new THREE.Vector3(wx, armY, wz);
+      const armDir = _dir.subVectors(armWirePt, armRoot).normalize().clone();
+      const armTip = armWirePt.clone().addScaledVector(armDir, 0.22 + rng() * 0.16);
+      pushBeam(armRoot, armTip, 0.92, 0.92);
+
+      // Insulator collar seated on the cantilever tube near the pole shaft (+ occasional double patched insulator)
+      const armTotalLen = armRoot.distanceTo(armTip);
+      if (armTotalLen > 2.0) {
+        _ptA.copy(armRoot).lerp(armTip, 0.06);
+        _ptB.copy(armRoot).lerp(armTip, 0.14);
+        pushBeam(_ptA, _ptB, 1.58, 1.58);
+        if (rng() < 0.30 * wk) {
+          // Patched second clamp/sleeve or mismatched repair insulator along cantilever
+          const rt = 0.28 + rng() * 0.36;
+          _ptA.copy(armRoot).lerp(armTip, rt);
+          _ptB.copy(armRoot).lerp(armTip, Math.min(0.82, rt + 0.065));
+          pushBeam(_ptA, _ptB, 1.48, 1.48);
+        }
       }
 
-      // Warm sodium streetlamp mounted via angled gooseneck bracket + metal cobra housing right on the tilted pole!
+      // Diagonal stay brace triangulating cantilever arm up to the tilted pole shaft (slightly irregular attach point)
+      if (!isForestWood) {
+        const braceFrac = 0.56 + rng() * 0.22;
+        const braceMid = armRoot.clone().lerp(armTip, braceFrac);
+        const braceTopY = Math.min(h - 0.18, attachLocalY + 0.62 + rng() * 0.34);
+        poleAt(braceTopY, _ptA);
+        pushBeam(_ptA, braceMid, 0.48, 0.48);
+        // Occasional makeshift lower knee strut bolted on to shore up a sagging cantilever
+        if (rng() < 0.22 * wk) {
+          const kneeMid = armRoot.clone().lerp(armTip, 0.24 + rng() * 0.12);
+          poleAt(attachLocalY - (0.45 + rng() * 0.25), _ptA);
+          pushBeam(_ptA, kneeMid, 0.44, 0.44);
+        }
+
+        // Vertical messenger-wire saddle post directly connecting cantilever tube up to the messenger wire (0 mm gap!)
+        pushBeam(armWirePt, msgPt, 0.36, 0.36);
+        // Compact saddle clamp hugging the messenger wire along the track
+        _ptA.copy(msgPt).addScaledVector(smp.forward, -0.09);
+        _ptB.copy(msgPt).addScaledVector(smp.forward, 0.09);
+        pushBeam(_ptA, _ptB, 0.62, 0.62);
+      }
+
+      // Angled steady arm (registration arm) of varying reach straight onto the contact wire (0 mm gap!)
+      const armLenToWire = armRoot.distanceTo(armWirePt);
+      const fixReach = 0.28 + rng() * 0.26;
+      const fixT = armLenToWire > fixReach + 0.15 ? 1 - fixReach / armLenToWire : 0.4;
+      const fixRoot = armRoot.clone().lerp(armWirePt, fixT);
+      pushBeam(fixRoot, wirePt, 0.34, 0.34);
+      // Contact-wire ear clamp directly at wirePt
+      _ptA.copy(wirePt).addScaledVector(smp.forward, -0.07);
+      _ptB.copy(wirePt).addScaledVector(smp.forward, 0.07);
+      pushBeam(_ptA, _ptB, 0.52, 0.52);
+
+      // Save this pole for registering curve pull-off wires & guaranteeing a polyline vertex right at the clamp
+      poleAnchorMap.set(p, makeAnchor(pS, true));
+      placedPoles.push({
+        s: pS,
+        pullPt: poleAt(Math.min(h - 0.16, attachLocalY + 0.32), new THREE.Vector3()),
+        sideSign: effOffset >= 0 ? 1 : -1,
+      });
+
+      // Short snapped/dangling old wire stub hanging off the OUTSIDE of occasional poles (away from tram clearance!)
+      if (!isForestWood && rng() < 0.22 * wk) {
+        const stubY = 4.9 + rng() * 1.3;
+        poleAt(stubY, _ptA);
+        const stubLen = 0.55 + rng() * 0.85;
+        const driftOut = 0.08 + rng() * 0.22;
+        const driftFwd = (rng() - 0.5) * 0.24;
+        const midX = _ptA.x + smp.right.x * outDir * driftOut * 0.55 + smp.forward.x * driftFwd * 0.4;
+        const midY = _ptA.y - stubLen * 0.52;
+        const midZ = _ptA.z + smp.right.z * outDir * driftOut * 0.55 + smp.forward.z * driftFwd * 0.4;
+        const endX = _ptA.x + smp.right.x * outDir * driftOut + smp.forward.x * driftFwd;
+        const endY = _ptA.y - stubLen;
+        const endZ = _ptA.z + smp.right.z * outDir * driftOut + smp.forward.z * driftFwd;
+        tangledPts.push(_ptA.x, _ptA.y, _ptA.z, midX, midY, midZ, midX, midY, midZ, endX, endY, endZ);
+      }
+
+      // Warm sodium streetlamp mounted via angled gooseneck bracket + slightly askew metal cobra housing right on the tilted pole!
       if (!isForestWood && smp.surface !== 'grass') {
         const reach = Math.min(2.15, Math.max(0.9, Math.abs(effOffset) * 0.3));
-        poleAt(6.62, _ptA);
-        const topRef = poleAt(7.24, new THREE.Vector3());
+        const lampDy = (rng() - 0.5) * 0.24 * wk;
+        poleAt(Math.min(h - 0.42, 6.62 + lampDy), _ptA);
+        const topRef = poleAt(Math.min(h - 0.08, 7.22 + lampDy), new THREE.Vector3());
         _ptB.set(
           topRef.x + smp.right.x * (towardTrack * reach),
-          topRef.y,
+          topRef.y + (rng() - 0.5) * 0.14 * wk,
           topRef.z + smp.right.z * (towardTrack * reach)
         );
         pushBeam(_ptA, _ptB, 0.72, 0.72);
         // Short lower strut triangulating the streetlamp bracket cleanly to the pole
         const elbow = _ptA.clone().lerp(_ptB, 0.52);
-        poleAt(6.28, _ptA);
+        poleAt(Math.min(h - 0.72, 6.28 + lampDy), _ptA);
         pushBeam(_ptA, elbow, 0.48, 0.48);
 
-        // Metal cobra-head luminaire hood at the exact tip of the bracket arm
+        // Metal cobra-head luminaire hood at the exact tip of the bracket arm (slight weathered tilt)
         dummy.position.set(
           _ptB.x + smp.right.x * (towardTrack * 0.22),
           _ptB.y + 0.02,
           _ptB.z + smp.right.z * (towardTrack * 0.22)
         );
         dummy.quaternion.setFromRotationMatrix(m4);
+        dummy.rotateZ((rng() - 0.5) * 0.08 * wk);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
         hoodMatrices.push(dummy.matrix.clone());
@@ -697,9 +848,9 @@ function buildCatenary(
         bulbMatrices.push(dummy.matrix.clone());
       }
 
-      poleTops.push(poleAt(5.2, new THREE.Vector3()));
+      poleTops.push(poleAt(5.1 + (rng() - 0.5) * 0.35 * wk, new THREE.Vector3()));
 
-      // Chaotic tangled utility cables between poles & nearby buildings in dense zones
+      // Chaotic tangled utility cables between tilted pole shaft & nearby buildings away from the tracks
       if (
         addCityWires &&
         smp.surface !== 'grass' &&
@@ -708,15 +859,170 @@ function buildCatenary(
           smp.zone === 'colonial' ||
           smp.zone === 'esplanade')
       ) {
-        for (let k = 0; k < 2; k++) {
-          const bx = px + smp.right.x * (4.2 + rng() * 2.8) + smp.forward.x * (rng() - 0.5) * 9;
-          const bz = pz + smp.right.z * (4.2 + rng() * 2.8) + smp.forward.z * (rng() - 0.5) * 9;
-          const by = py + 5.6 + rng() * 4.2;
-          const sy = py + 4.9 + rng() * 1.1;
-          const mx = (px + bx) * 0.5;
-          const mz = (pz + bz) * 0.5;
-          const my = (sy + by) * 0.5 - (0.65 + rng() * 0.9);
-          tangledPts.push(px, sy, pz, mx, my, mz, mx, my, mz, bx, by, bz);
+        const wireCount = smp.zone === 'bazaar' ? 3 : 2;
+        for (let k = 0; k < wireCount; k++) {
+          const syLocal = 4.8 + rng() * 1.3;
+          poleAt(syLocal, _ptA);
+          const bx = _ptA.x + smp.right.x * outDir * (4.2 + rng() * 2.8) + smp.forward.x * (rng() - 0.5) * 9;
+          const bz = _ptA.z + smp.right.z * outDir * (4.2 + rng() * 2.8) + smp.forward.z * (rng() - 0.5) * 9;
+          const by = py + 5.4 + rng() * 4.4;
+          const mx = (_ptA.x + bx) * 0.5;
+          const mz = (_ptA.z + bz) * 0.5;
+          const my = Math.max(py + 4.35, (_ptA.y + by) * 0.5 - (0.75 + rng() * 1.15));
+          tangledPts.push(_ptA.x, _ptA.y, _ptA.z, mx, my, mz, mx, my, mz, bx, by, bz);
+        }
+      }
+    }
+  }
+
+  // 2. Subdivide pole-to-pole spans into straight polygonal contact-wire chords
+  if (effPoleCount <= 0) {
+    anchors.push(makeAnchor(0, false));
+    anchors.push(makeAnchor(track.totalLength, false));
+  } else {
+    for (let p = 0; p < effPoleCount; p++) {
+      const s0 = p * track.poleSpacing;
+      if (s0 >= track.totalLength - 0.1) break;
+      const s1 = Math.min(track.totalLength, p < effPoleCount - 1 ? (p + 1) * track.poleSpacing : track.totalLength);
+      if (s1 - s0 < 0.25) continue;
+      subdivideSpan(s0, poleAnchorMap.has(p), s1, 0);
+    }
+    if (track.isOpen) {
+      anchors.push(makeAnchor(track.totalLength, false));
+    }
+  }
+
+  // 3. Emit straight polygonal contact wire, unevenly sagging messenger wire, worn/tilted/missing droppers & repair splice clamps
+  const wirePts: THREE.Vector3[] = [];
+  const msgPts: THREE.Vector3[] = [];
+  const spanCount = track.isOpen ? anchors.length - 1 : anchors.length;
+  for (let i = 0; i < anchors.length; i++) {
+    wirePts.push(anchors[i].wirePt);
+  }
+  if (!track.isOpen && anchors.length > 1) {
+    wirePts.push(anchors[0].wirePt.clone());
+  }
+  if (wirePts.length >= 2) {
+    root.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(wirePts), wireMat));
+  }
+
+  // Occasional compact splice patch clamps right along straight contact-wire spans (evidence of old wire break repairs)
+  for (let i = 0; i < spanCount; i++) {
+    const a = anchors[i];
+    const b = anchors[(i + 1) % anchors.length];
+    const spanLen = a.wirePt.distanceTo(b.wirePt);
+    const wk = (a.wear + b.wear) * 0.5;
+    if (spanLen > 12 && wk > 0.4) {
+      const rPatch = supportHash(a.s, 11.7) * 0.5 + 0.5;
+      if (rPatch < 0.34 * Math.min(1.2, wk)) {
+        const u1 = 0.22 + (supportHash(a.s, 13.1) * 0.5 + 0.5) * 0.56;
+        _ptA.lerpVectors(a.wirePt, b.wirePt, u1);
+        _dir.subVectors(b.wirePt, a.wirePt).normalize();
+        _ptB.copy(_ptA).addScaledVector(_dir, 0.13);
+        _ptA.addScaledVector(_dir, -0.13);
+        pushBeam(_ptA, _ptB, 0.56, 0.56);
+      }
+    }
+  }
+
+  if (!isForestWood && spanCount > 0) {
+    for (let i = 0; i < spanCount; i++) {
+      const a = anchors[i];
+      const b = anchors[(i + 1) % anchors.length];
+      const spanLen = a.wirePt.distanceTo(b.wirePt);
+      const wk = (a.wear + b.wear) * 0.5;
+      const sub = spanLen > 20 ? 4 : spanLen > 12 ? 2 : 1;
+      // Uneven messenger tension: some spans stay taut, others droop heavily (always clamped >= 9 cm above contact wire!)
+      const sagJitter = 0.65 + (supportHash(a.s, 5.9) * 0.5 + 0.5) * 1.15 * wk;
+      const maxSag = Math.min(0.68, ((spanLen * spanLen) / 2000) * sagJitter);
+      const evalMsgY = (u: number) => {
+        const wy = THREE.MathUtils.lerp(a.wirePt.y, b.wirePt.y, u);
+        const rawMy = THREE.MathUtils.lerp(a.msgPt.y, b.msgPt.y, u) - 4 * u * (1 - u) * maxSag;
+        return Math.max(wy + 0.09, rawMy);
+      };
+      for (let k = 0; k < sub; k++) {
+        const u = k / sub;
+        const hx = THREE.MathUtils.lerp(a.wirePt.x, b.wirePt.x, u);
+        const hz = THREE.MathUtils.lerp(a.wirePt.z, b.wirePt.z, u);
+        const wy = THREE.MathUtils.lerp(a.wirePt.y, b.wirePt.y, u);
+        const my = evalMsgY(u);
+        msgPts.push(new THREE.Vector3(hx, my, hz));
+        // Worn dropper wire: ~17% snapped/missing on beat-up spans, ~26% hanging slightly tilted (both ends still sealed!)
+        if (k > 0 && spanLen > 12) {
+          const rDrop = supportHash(a.s + k * 7.3, 17.1) * 0.5 + 0.5;
+          if (rDrop < 0.17 * wk) continue;
+          const rTilt = supportHash(a.s + k * 11.9, 19.3);
+          const uTop = Math.abs(rTilt) > 0.45 && wk > 0.5 ? THREE.MathUtils.clamp(u + rTilt * 0.026, 0.06, 0.94) : u;
+          const tx = THREE.MathUtils.lerp(a.wirePt.x, b.wirePt.x, uTop);
+          const tz = THREE.MathUtils.lerp(a.wirePt.z, b.wirePt.z, uTop);
+          const segF = uTop * sub;
+          const s0k = Math.min(sub - 1, Math.floor(segF));
+          const sT = segF - s0k;
+          const ty = THREE.MathUtils.lerp(evalMsgY(s0k / sub), evalMsgY((s0k + 1) / sub), sT);
+          tangledPts.push(tx, ty, tz, hx, wy, hz);
+        }
+      }
+      // At intermediate curve vertices (no pole), keep a short jumper linking messenger to contact wire
+      if (!a.hasPole) {
+        tangledPts.push(a.msgPt.x, a.msgPt.y, a.msgPt.z, a.wirePt.x, a.wirePt.y, a.wirePt.z);
+      }
+    }
+    if (anchors.length > 1) {
+      msgPts.push((track.isOpen ? anchors[anchors.length - 1] : anchors[0]).msgPt.clone());
+    }
+    if (msgPts.length >= 2) {
+      root.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(msgPts), wireMat));
+    }
+  }
+
+  // 4. Attach tensioned pull-off guy wires from the nearest outside pole to intermediate curve vertices
+  if (placedPoles.length > 0 && anchors.length > 2) {
+    const _vPrev = new THREE.Vector3();
+    const _vNext = new THREE.Vector3();
+    for (let i = 0; i < anchors.length; i++) {
+      const a = anchors[i];
+      if (a.hasPole) continue;
+      if (track.isOpen && (i === 0 || i === anchors.length - 1)) continue;
+      const prev = anchors[(i - 1 + anchors.length) % anchors.length];
+      const next = anchors[(i + 1) % anchors.length];
+      _vPrev.subVectors(prev.wirePt, a.wirePt).setY(0);
+      _vNext.subVectors(next.wirePt, a.wirePt).setY(0);
+      if (_vPrev.lengthSq() < 1 || _vNext.lengthSq() < 1) continue;
+      _vPrev.normalize();
+      _vNext.normalize();
+      const dot = THREE.MathUtils.clamp(_vPrev.dot(_vNext), -1, 1);
+      // Only install a pull-off when the contact wire actually bends (> ~3 deg)
+      if (dot > -0.9986) {
+        // Outward bisector opposing the inward resultant force (_vPrev + _vNext) of the two wire chords
+        const outX = -(_vPrev.x + _vNext.x);
+        const outZ = -(_vPrev.z + _vNext.z);
+        const outLen = Math.hypot(outX, outZ);
+        if (outLen < 1e-3) continue;
+        const ux = outX / outLen;
+        const uz = outZ / outLen;
+        let bestPole: { pullPt: THREE.Vector3 } | null = null;
+        let bestDist2 = 19 * 19;
+        for (let pi = 0; pi < placedPoles.length; pi++) {
+          const pp = placedPoles[pi];
+          const dx = pp.pullPt.x - a.wirePt.x;
+          const dz = pp.pullPt.z - a.wirePt.z;
+          const d2 = dx * dx + dz * dz;
+          if (d2 >= bestDist2 || d2 < 2.25) continue;
+          // Pole must lie on the OUTSIDE of the bend so the pull-off genuinely pulls outward in tension
+          const d = Math.sqrt(d2);
+          if ((dx * ux + dz * uz) / d < 0.25) continue;
+          bestDist2 = d2;
+          bestPole = pp;
+        }
+        if (bestPole) {
+          tangledPts.push(
+            bestPole.pullPt.x,
+            bestPole.pullPt.y,
+            bestPole.pullPt.z,
+            a.wirePt.x,
+            a.wirePt.y,
+            a.wirePt.z
+          );
         }
       }
     }
@@ -3503,7 +3809,7 @@ function buildSwitchConnectors(
     roughness: 0.78,
     metalness: 0.65,
   });
-  const wireMat = new THREE.MeshBasicMaterial({ color: '#1c1e20', side: THREE.DoubleSide });
+  const swWireLineMat = new THREE.LineBasicMaterial({ color: '#1c1e20' });
   const halfG = TRACK_GAUGE * 0.5;
   const sleeperGeo = new THREE.BoxGeometry(2.15, 0.06, 0.22);
   const sleeperMatrices: THREE.Matrix4[] = [];
@@ -3538,9 +3844,31 @@ function buildSwitchConnectors(
       }
     }
 
-    // 2. Overhead sagging contact wire & intermediate catenary poles (skipping 20m near parent junctions)
-    const wire = new THREE.Mesh(makeOpenTrackRibbon(tr, -0.022, 0.022, 0.0, 0.5, true), wireMat);
-    root.add(wire);
+    // 2. Polygonal straight tensioned contact wire & intermediate catenary poles (skipping 20m near parent junctions)
+    const swWirePts: THREE.Vector3[] = [];
+    const swKeySs: number[] = [0];
+    for (let sp = 24; sp < tr.totalLength - 24; sp += 30) swKeySs.push(sp);
+    swKeySs.push(tr.totalLength);
+    const pushSwSpan = (a: number, b: number, depth: number) => {
+      if (b - a > 8.5 && depth < 4) {
+        const s0 = tr.sample(a);
+        const s1 = tr.sample(b);
+        const sm = tr.sample((a + b) * 0.5);
+        const lat = Math.hypot(sm.pos.x - (s0.pos.x + s1.pos.x) * 0.5, sm.pos.z - (s0.pos.z + s1.pos.z) * 0.5);
+        const vrt = Math.abs(sm.wireY - (s0.wireY + s1.wireY) * 0.5);
+        if (lat > 0.26 || vrt > 0.08) {
+          pushSwSpan(a, (a + b) * 0.5, depth + 1);
+          pushSwSpan((a + b) * 0.5, b, depth + 1);
+          return;
+        }
+      }
+      const sa = tr.sample(a);
+      swWirePts.push(new THREE.Vector3(sa.pos.x, sa.wireY, sa.pos.z));
+    };
+    for (let ki = 0; ki < swKeySs.length - 1; ki++) pushSwSpan(swKeySs[ki], swKeySs[ki + 1], 0);
+    const swEnd = tr.sample(tr.totalLength);
+    swWirePts.push(new THREE.Vector3(swEnd.pos.x, swEnd.wireY, swEnd.pos.z));
+    root.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(swWirePts), swWireLineMat));
     for (let s = 24; s < tr.totalLength - 24; s += 30) {
       const smp = tr.sample(s);
       const pg = new THREE.Group();

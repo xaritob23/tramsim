@@ -894,22 +894,43 @@ export function buildStk002(
     );
 
     const wsRake = Math.atan2(L3.zf - L4.zf, L4.y - L3.y);
-    const wsMidY = (L3.y + L4.y) * 0.5;
-    const wsMidZ = (L3.zf + L4.zf) * 0.5;
-    const wsSlantH = Math.hypot(L4.y - L3.y, L3.zf - L4.zf);
     if (isDirty) {
-      const dirtWsTex = buildDirtyWindshieldTexture(4);
+      const dirtWsTex = buildDirtyWindshieldTexture(4, isFront);
       routeTextures.push(dirtWsTex);
       const dirtWsMat = new THREE.MeshBasicMaterial({
         map: dirtWsTex,
         transparent: true,
         depthWrite: false,
         side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
       });
-      const dirtWs = new THREE.Mesh(new THREE.PlaneGeometry(1.86, wsSlantH + 0.02), dirtWsMat);
-      dirtWs.position.set(0, wsMidY, dir * (wsMidZ - 0.005));
-      dirtWs.rotation.x = dir * wsRake;
-      if (isFront) dirtWs.rotation.y = Math.PI;
+      // Build an exact trapezoidal quad flush +0.007 m outside the glass outer face (dir * (zf - 0.02)),
+      // matching both the raked slope AND the tapered A-pillars (xWinBot -> xWinTop) with upright UVs!
+      const zBot = dir * (L3.zf - 0.013);
+      const zTop = dir * (L4.zf - 0.013);
+      const xb = xWinBot + 0.01;
+      const xt = xWinTop + 0.01;
+      // Left-to-right when viewed from outside the glass
+      const lx = isFront ? 1 : -1;
+      const rx = -lx;
+      const bl: V3 = [lx * xb, L3.y, zBot];
+      const br: V3 = [rx * xb, L3.y, zBot];
+      const tr: V3 = [rx * xt, L4.y, zTop];
+      const tl: V3 = [lx * xt, L4.y, zTop];
+      const dGeo = new THREE.BufferGeometry();
+      dGeo.setAttribute(
+        'position',
+        new THREE.Float32BufferAttribute([...bl, ...br, ...tr, ...bl, ...tr, ...tl], 3)
+      );
+      dGeo.setAttribute(
+        'uv',
+        new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1], 2)
+      );
+      dGeo.computeVertexNormals();
+      const dirtWs = new THREE.Mesh(dGeo, dirtWsMat);
+      dirtWs.name = isFront ? 'stk_dirty_ws_front' : 'stk_dirty_ws_rear';
       mg.add(dirtWs);
     }
 
