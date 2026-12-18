@@ -61,6 +61,13 @@ export function buildTempleMountainAndShrine(
       stopPts.push({ x: s.basePos.x, z: s.basePos.z });
     }
   }
+  const stemDnEdge = network?.edgeList.find((e) => e.id === 'cor_temple_stem_dn');
+  if (stemDnEdge) {
+    for (const st of stemDnEdge.stops) {
+      const s = stemDnEdge.spline.sample(st.u * stemDnEdge.spline.totalLength);
+      stopPts.push({ x: s.basePos.x, z: s.basePos.z });
+    }
+  }
   if (loopEdge) {
     for (let i = 0; i < loopEdge.spline.count; i += 2) {
       const s = loopEdge.spline.samples[i];
@@ -168,24 +175,33 @@ export function buildTempleMountainAndShrine(
   const fernMatrices: THREE.Matrix4[] = [];
   const dummy = new THREE.Object3D();
 
-  const addShadyTree = (tx: number, tz: number, isTunnelTree: boolean, trackY?: number) => {
+  const addShadyTree = (tx: number, tz: number, tier: 'tunnel' | 'mid' | 'low', trackY?: number, maxCrownR?: number) => {
     const ty = sampleTerrainY(tx, tz) - 0.12;
-    const h = isTunnelTree ? 14.5 + rng() * 6.5 : 10.5 + rng() * 9.5;
-    const rTrunk = 0.28 + rng() * 0.24 + (isTunnelTree ? 0.08 : 0);
-    // Keep canopy bottom comfortably above the contact wire (5.97 m + 2.8 m clearance = >= 8.8 m above rail)
-    const minCrownBase = trackY !== undefined ? Math.max(ty + h * 0.56, trackY + 9.2) : ty + h * 0.52;
-    const trunkTop = Math.max(ty + h * 0.72, minCrownBase + 0.8);
-    const trunkH = trunkTop - ty;
+    const isTunnel = tier === 'tunnel';
+    const isLow = tier === 'low';
+    const h = isTunnel ? 13.0 + rng() * 5.8 : isLow ? 3.2 + rng() * 2.8 : 6.4 + rng() * 4.4;
+    const rTrunk = isLow ? 0.12 + rng() * 0.1 : isTunnel ? 0.30 + rng() * 0.22 : 0.20 + rng() * 0.16;
+    // Tall tunnel trees arch cleanly above the catenary wire; low/mid trees stay clear laterally so foliage sits at window height!
+    const minCrownBase =
+      isTunnel && trackY !== undefined
+        ? Math.max(ty + h * 0.52, trackY + 8.6)
+        : isLow
+          ? ty + h * 0.36
+          : ty + h * 0.44;
+    const trunkTop = Math.max(ty + h * 0.62, minCrownBase + (isLow ? 0.35 : 0.6));
+    const trunkH = Math.max(1.0, trunkTop - ty);
 
     dummy.position.set(tx, ty + trunkH * 0.5, tz);
-    dummy.rotation.set((rng() - 0.5) * 0.08, rng() * Math.PI * 2, (rng() - 0.5) * 0.08);
+    dummy.rotation.set((rng() - 0.5) * 0.09, rng() * Math.PI * 2, (rng() - 0.5) * 0.09);
     dummy.scale.set(rTrunk, trunkH, rTrunk);
     dummy.updateMatrix();
     trunkMatrices.push(dummy.matrix.clone());
 
-    const crownR = isTunnelTree ? 5.6 + rng() * 2.8 : 4.2 + rng() * 3.0;
-    const crownH = 3.2 + rng() * 1.9;
-    const crownY = minCrownBase + crownH * 0.58;
+    const rawCrownR = isTunnel ? 5.2 + rng() * 2.6 : isLow ? 1.55 + rng() * 1.15 : 2.6 + rng() * 1.8;
+    const crownR = maxCrownR !== undefined ? Math.min(rawCrownR, maxCrownR) : rawCrownR;
+    const crownH = isLow ? 1.45 + rng() * 0.95 : isTunnel ? 3.0 + rng() * 1.8 : 2.2 + rng() * 1.3;
+    const crownY = minCrownBase + crownH * 0.55;
+    const isTunnelTree = isTunnel;
     const buckets = [crownDarkMats, crownMidMats, crownBrightMats];
     const mainBucket = buckets[Math.floor(rng() * 3)];
 
@@ -220,7 +236,18 @@ export function buildTempleMountainAndShrine(
       if (Math.hypot(tx - summitX, tz - summitZ) < 52) continue;
       if (distToTrackSq(tx, tz) < 5.3 * 5.3) continue;
       if (nearStop(tx, tz, 11.5)) continue;
-      addShadyTree(tx, tz, true, s.y);
+      addShadyTree(tx, tz, 'tunnel', s.y);
+
+      // Lush shorter understory saplings & mid-height trees flanking the track at window level (clear of tram envelope!)
+      if (rng() < 0.85) {
+        const lLat = side * (5.2 + rng() * 4.2);
+        const lx = s.x + s.rx * lLat + (rng() - 0.5) * 2.4;
+        const lz = s.z + s.rz * lLat + (rng() - 0.5) * 2.4;
+        const dTrk = Math.sqrt(distToTrackSq(lx, lz));
+        if (lz < -1075 && lx < -290 && dTrk >= 5.0 && !nearStop(lx, lz, 12.0) && Math.hypot(lx - summitX, lz - summitZ) >= 52) {
+          addShadyTree(lx, lz, dTrk > 7.6 && rng() < 0.45 ? 'mid' : 'low', s.y, Math.max(1.2, dTrk - 2.9));
+        }
+      }
 
       // Understory fern tuft & mossy boulder along the shaded embankment
       if (rng() < 0.7) {
@@ -262,7 +289,8 @@ export function buildTempleMountainAndShrine(
     const tx = summitX + Math.cos(ang) * rad;
     const tz = summitZ + Math.sin(ang) * rad;
     if (distToTrackSq(tx, tz) < 7.0 * 7.0) continue;
-    addShadyTree(tx, tz, false, peakY);
+    const rRoll = rng();
+    addShadyTree(tx, tz, rRoll < 0.4 ? 'low' : rRoll < 0.82 ? 'mid' : 'tunnel', peakY);
   }
 
   // C) Broad mountain-slope woodland scatter (~420 trees)
@@ -275,7 +303,8 @@ export function buildTempleMountainAndShrine(
     if (distToTrackSq(tx, tz) < 8.5 * 8.5) continue;
     const y = sampleTerrainY(tx, tz);
     if (y < 0.25 && tz > -1180) continue;
-    addShadyTree(tx, tz, false);
+    const sRoll = rng();
+    addShadyTree(tx, tz, sRoll < 0.34 ? 'low' : sRoll < 0.72 ? 'mid' : 'tunnel');
   }
 
   const pushInst = (geo: THREE.BufferGeometry, mat: THREE.Material, mats: THREE.Matrix4[], name: string) => {

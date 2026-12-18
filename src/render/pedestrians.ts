@@ -11,6 +11,8 @@ export interface SidewalkWalkSpan {
   /** Surface Y offset above basePos.y (+0.14 m for raised sidewalks, -0.06 m for market alley cobble) */
   yOffset: number;
   kind: 'sidewalk' | 'alley';
+  /** Relative foot-traffic multiplier (e.g. 1.6 in busy bazaar/esplanade/station/college zones) */
+  density?: number;
 }
 
 export interface StaticPedestrianSpot {
@@ -95,7 +97,7 @@ const SKIN_PALETTE = ['#8c5a3c', '#7a4b30', '#9e6b4b', '#6d4128', '#a87554', '#8
 const HAIR_PALETTE = ['#171514', '#221c18', '#121010', '#2d241e', '#5a554f'];
 const TURBAN_PALETTE = ['#f27d16', '#d62828', '#f5c542', '#f7f4eb', '#2a7b6f', '#c9386b'];
 
-const CULL_DIST = 155;
+const CULL_DIST = 165;
 const CULL_DIST_SQ = CULL_DIST * CULL_DIST;
 
 const _smp = {
@@ -157,11 +159,13 @@ export function createPedestrianSystem(
   const alleySpans = spans.filter((sp) => sp.kind === 'alley' && sp.sEnd - sp.sStart >= 10);
 
   const totalSwLen = sidewalkSpans.reduce((acc, sp) => acc + (sp.sEnd - sp.sStart), 0);
-  const targetSidewalk = Math.min(360, Math.max(180, Math.round(totalSwLen / 46)));
+  const totalSwWeight = sidewalkSpans.reduce((acc, sp) => acc + (sp.sEnd - sp.sStart) * (sp.density ?? 1), 0);
+  const targetSidewalk = Math.min(1320, Math.max(680, Math.round(totalSwLen / 13)));
 
   for (const sp of sidewalkSpans) {
     const len = sp.sEnd - sp.sStart;
-    const n = Math.max(0, Math.round((len / Math.max(1, totalSwLen)) * targetSidewalk));
+    const w = len * (sp.density ?? 1);
+    const n = Math.max(1, Math.round((w / Math.max(1, totalSwWeight)) * targetSidewalk));
     for (let i = 0; i < n; i++) {
       const s = sp.sStart + 2 + rng() * Math.max(1, len - 4);
       const lat = sp.latMin + rng() * (sp.latMax - sp.latMin);
@@ -211,7 +215,7 @@ export function createPedestrianSystem(
 
   // Dense lively crowd in the narrow market alley (cor_alley)
   const totalAlleyLen = alleySpans.reduce((acc, sp) => acc + (sp.sEnd - sp.sStart), 0);
-  const targetAlley = Math.min(130, Math.max(85, Math.round(totalAlleyLen / 5.2)));
+  const targetAlley = Math.min(200, Math.max(145, Math.round(totalAlleyLen / 3.4)));
   for (const sp of alleySpans) {
     const len = sp.sEnd - sp.sStart;
     const n = Math.max(2, Math.round((len / Math.max(1, totalAlleyLen)) * targetAlley));
@@ -353,7 +357,7 @@ export function createPedestrianSystem(
   }
 
   const totalCount = agents.length;
-  const maxVisible = Math.max(1, Math.min(totalCount, 320));
+  const maxVisible = Math.max(1, Math.min(totalCount, 420));
   const root = new THREE.Group();
   root.name = 'pedestrian_system';
 
@@ -582,4 +586,150 @@ export function createPedestrianSystem(
       bagMat.dispose();
     },
   };
+}
+
+// Cached shared materials & geometries so static stop passengers match walking pedestrians identically and batch cleanly
+const _sharedColorMats = new Map<string, THREE.MeshStandardMaterial>();
+function getSharedPedMat(hex: string, roughness = 0.88): THREE.MeshStandardMaterial {
+  const key = `${hex}_${roughness}`;
+  let m = _sharedColorMats.get(key);
+  if (!m) {
+    m = new THREE.MeshStandardMaterial({ color: hex, roughness, metalness: 0.02 });
+    m.userData.shared = true;
+    _sharedColorMats.set(key, m);
+  }
+  return m;
+}
+
+/**
+ * Build a static waiting passenger using the exact same proportions, limbs, garments,
+ * sari/turban styling & color palettes as the animated sidewalk PedestrianSystem.
+ */
+export function buildPedestrianFigure(rng: () => number, kind: 'sidewalk' | 'pilgrim' = 'sidewalk'): THREE.Group {
+  const pick = <T,>(arr: T[]): T => arr[Math.floor(rng() * arr.length) % arr.length];
+  const isPilgrim = kind === 'pilgrim';
+  const isSari = rng() < (isPilgrim ? 0.48 : 0.44);
+  const topHex = pick(isPilgrim ? PILGRIM_TOP_PALETTE : CITY_TOP_PALETTE);
+  const botHex = isSari ? topHex : pick(isPilgrim ? PILGRIM_BOTTOM_PALETTE : CITY_BOTTOM_PALETTE);
+  const hasTurban = !isSari && rng() < (isPilgrim ? 0.28 : 0.14);
+  const skinHex = pick(SKIN_PALETTE);
+  const hairHex = hasTurban ? pick(TURBAN_PALETTE) : pick(HAIR_PALETTE);
+  const hs = 0.9 + rng() * 0.2;
+
+  const topMat = getSharedPedMat(topHex, 0.88);
+  const botMat = getSharedPedMat(botHex, 0.88);
+  const skinMat = getSharedPedMat(skinHex, 0.78);
+  const hairMat = getSharedPedMat(hairHex, 0.86);
+
+  const g = new THREE.Group();
+  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.38 * (isSari ? 1.06 : 1), 0.56 * (isSari ? 1.08 : 1), 0.21), topMat);
+  torso.position.y = 1.0;
+  g.add(torso);
+
+  const legW = 0.145 * (isSari ? 1.38 : 1);
+  const legD = 0.16 * (isSari ? 1.25 : 1);
+  for (const sx of [-0.095, 0.095]) {
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(legW, 0.72, legD), botMat);
+    leg.position.set(sx, 0.36, 0);
+    g.add(leg);
+  }
+  for (const sx of [-0.245, 0.245]) {
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.105, 0.5, 0.11), topMat);
+    arm.position.set(sx, 1.0, 0);
+    g.add(arm);
+  }
+
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.115, 7, 6), skinMat);
+  head.scale.set(1, 1.05, 1);
+  head.position.y = 1.42;
+  g.add(head);
+
+  const hair = new THREE.Mesh(new THREE.SphereGeometry(0.128, 7, 5, 0, Math.PI * 2, 0, Math.PI * 0.58), hairMat);
+  hair.scale.set(1.05, 1.15, 1.05);
+  hair.position.y = 1.44;
+  g.add(hair);
+
+  if (rng() < 0.34) {
+    const bag = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.26, 0.22), getSharedPedMat('#7a5a3a', 0.9));
+    bag.position.set(0.3, 0.68, 0);
+    g.add(bag);
+  }
+
+  g.scale.setScalar(hs);
+  return g;
+}
+
+/**
+ * Seated uniformed KTC tram driver (facing -Z, eyes at local y ≈ +0.56 so placing at cabEyeLocal - (0,0.56,0)
+ * seats the driver cleanly behind the controller of every tram model!).
+ */
+export function buildDriverFigure(): THREE.Group {
+  const g = new THREE.Group();
+  g.name = 'ai_tram_driver';
+  const shirtMat = getSharedPedMat('#3b556e', 0.85);
+  const pantsMat = getSharedPedMat('#222830', 0.9);
+  const capMat = getSharedPedMat('#1d2c3d', 0.82);
+  const visorMat = getSharedPedMat('#141618', 0.55);
+  const badgeMat = getSharedPedMat('#d9b145', 0.35);
+  const skinMat = getSharedPedMat('#8c5a3c', 0.78);
+  const hairMat = getSharedPedMat('#171514', 0.9);
+
+  // Seated hips & thighs extending forward toward -Z
+  const hips = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.16, 0.28), pantsMat);
+  hips.position.set(0, -0.02, 0.02);
+  g.add(hips);
+  for (const sx of [-0.1, 0.1]) {
+    const thigh = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 0.36), pantsMat);
+    thigh.position.set(sx, -0.03, -0.18);
+    g.add(thigh);
+    const shin = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.36, 0.14), pantsMat);
+    shin.position.set(sx, -0.26, -0.32);
+    g.add(shin);
+  }
+
+  // Uniformed torso (KTC slate-blue tunic + shoulder epaulettes + dark tie)
+  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.44, 0.22), shirtMat);
+  torso.position.set(0, 0.25, 0.03);
+  g.add(torso);
+  const tie = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.28, 0.025), capMat);
+  tie.position.set(0, 0.28, -0.085);
+  g.add(tie);
+
+  // Upper arms & forearms reaching forward onto the controller handle & brake valve (-Z)
+  for (const sx of [-1, 1]) {
+    const upperArm = new THREE.Mesh(new THREE.BoxGeometry(0.105, 0.26, 0.105), shirtMat);
+    upperArm.position.set(sx * 0.24, 0.32, -0.02);
+    upperArm.rotation.x = 0.55;
+    g.add(upperArm);
+    const forearm = new THREE.Mesh(new THREE.BoxGeometry(0.092, 0.092, 0.28), shirtMat);
+    forearm.position.set(sx * 0.2, 0.19, -0.21);
+    forearm.rotation.y = sx * 0.18;
+    g.add(forearm);
+    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.048, 6, 5), skinMat);
+    hand.position.set(sx * 0.17, 0.19, -0.35);
+    g.add(hand);
+  }
+
+  // Neck, head & dark hair
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.118, 8, 7), skinMat);
+  head.scale.set(0.96, 1.06, 1.0);
+  head.position.set(0, 0.56, 0.01);
+  g.add(head);
+  const hair = new THREE.Mesh(new THREE.SphereGeometry(0.122, 7, 5, 0, Math.PI * 2, 0, Math.PI * 0.62), hairMat);
+  hair.position.set(0, 0.57, 0.02);
+  g.add(hair);
+
+  // Classic KTC peaked driver cap with gold badge
+  const capCrown = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.118, 0.075, 10), capMat);
+  capCrown.position.set(0, 0.665, 0.01);
+  g.add(capCrown);
+  const capVisor = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.018, 0.1), visorMat);
+  capVisor.position.set(0, 0.625, -0.105);
+  capVisor.rotation.x = 0.22;
+  g.add(capVisor);
+  const badge = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.032, 0.015), badgeMat);
+  badge.position.set(0, 0.665, -0.12);
+  g.add(badge);
+
+  return g;
 }

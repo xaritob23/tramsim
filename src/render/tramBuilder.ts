@@ -12,6 +12,7 @@ import {
 } from './tramSalon';
 import { buildStk002, buildStkBogie } from './stk002Builder';
 import { buildTk04 } from './tk04Builder';
+import { buildDriverFigure } from './pedestrians';
 import { evalFoldDoor, evalPlugSlideDoor } from './doorAnim';
 import {
   createDiffusedBeamMaterial,
@@ -3195,6 +3196,13 @@ export function buildTram(
         c.serviceRig.floodCone?.parent?.remove(c.serviceRig.floodCone);
         c.serviceRig.floodSpot?.parent?.remove(c.serviceRig.floodSpot);
         c.serviceRig = undefined;
+      }
+      // Seat a visible uniformed KTC driver behind the controller in every AI tram's front cab
+      if (c === cars[0] && c.cabEyeLocal) {
+        const driver = buildDriverFigure();
+        const eye = c.cabEyeLocal ?? new THREE.Vector3(0, 2.18, -4.45);
+        driver.position.set(eye.x, eye.y - 0.56, eye.z);
+        c.group.add(driver);
       }
       if (c.salon) {
         // Bake 2 visible seated passengers straight into the merged AI carbody

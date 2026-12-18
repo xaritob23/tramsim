@@ -45,6 +45,7 @@ const SURFACE_LABELS: Record<SurfaceType, string> = {
 export interface UiCallbacks {
   onSelectTram: (id: TramId) => void;
   onSelectRoute: (id: RouteId) => void;
+  onSelectStartPoint: (id: string) => void;
   onSelectWeather: (id: WeatherId) => void;
   onSelectStartCam: (cam: CameraMode) => void;
   onStart: () => void;
@@ -82,6 +83,7 @@ export class SimUI {
   private menuOverlay = document.getElementById('menu-overlay')!;
   private tramListEl = document.getElementById('tram-list')!;
   private routeListEl = document.getElementById('route-list')!;
+  private menuStartPointEl = document.getElementById('menu-start-point')!;
   private menuWeatherEl = document.getElementById('menu-weather')!;
   private menuDetailEl = document.getElementById('menu-detail')!;
   private menuCamPick = document.getElementById('menu-cam-pick')!;
@@ -208,6 +210,7 @@ export class SimUI {
   private selectedTram: TramId = 'stk002';
   private selectedRoute: RouteId = 'route4';
   private selectedWeather: WeatherId = 'day';
+  private renderedStartPointRoute: RouteId | null = null;
   private helpVisible = false;
 
   constructor(private cb: UiCallbacks) {
@@ -666,7 +669,12 @@ export class SimUI {
     });
   }
 
-  public syncMenuSelection(tramId: TramId, routeId: RouteId, weatherId: WeatherId): void {
+  public syncMenuSelection(
+    tramId: TramId,
+    routeId: RouteId,
+    weatherId: WeatherId,
+    startPointId = 'depot'
+  ): void {
     this.selectedTram = tramId;
     this.selectedRoute = routeId;
     this.selectedWeather = weatherId;
@@ -677,12 +685,38 @@ export class SimUI {
     this.routeListEl.querySelectorAll<HTMLButtonElement>('.select-card').forEach((el) => {
       el.classList.toggle('active', el.dataset.route === routeId);
     });
-    document.querySelectorAll<HTMLButtonElement>('[data-weather]').forEach((el) => {
-      el.classList.toggle('active', el.dataset.weather === weatherId);
-    });
 
     const t = TRAM_SPECS[tramId];
     const r = ROUTE_SPECS[routeId];
+    const points = r.startPoints ?? [];
+    if (this.renderedStartPointRoute !== routeId) {
+      this.renderedStartPointRoute = routeId;
+      this.menuStartPointEl.innerHTML = '';
+      for (const sp of points) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `pill-btn start-point-btn ${sp.kind === 'depot' ? 'is-depot' : 'is-terminus'}`;
+        btn.dataset.startPoint = sp.id;
+        btn.title = sp.kind === 'depot' ? `Выезд из депо: ${sp.label}` : `Начать с конечной: ${sp.label}`;
+        const badge = document.createElement('span');
+        badge.className = 'sp-badge';
+        badge.textContent = sp.kind === 'depot' ? 'Депо' : 'Кон';
+        const lbl = document.createElement('span');
+        lbl.className = 'sp-label';
+        lbl.textContent = sp.label;
+        btn.append(badge, lbl);
+        btn.addEventListener('click', () => this.cb.onSelectStartPoint(sp.id));
+        this.menuStartPointEl.appendChild(btn);
+      }
+    }
+    const activeSpId = points.some((p) => p.id === startPointId) ? startPointId : (points[0]?.id ?? 'depot');
+    this.menuStartPointEl.querySelectorAll<HTMLButtonElement>('[data-start-point]').forEach((el) => {
+      el.classList.toggle('active', el.dataset.startPoint === activeSpId);
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('[data-weather]').forEach((el) => {
+      el.classList.toggle('active', el.dataset.weather === weatherId);
+    });
     this.menuDetailEl.innerHTML = `
       <div><strong>${t.name}</strong> (${t.era}) — ${t.description}</div>
       <div class="spec-row">

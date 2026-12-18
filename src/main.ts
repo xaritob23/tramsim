@@ -92,6 +92,7 @@ class KarnapurTramSim {
   private mode: 'menu' | 'playing' | 'paused' = 'menu';
   private selectedTram: TramId = 'stk002';
   private selectedRoute: RouteId = 'route4';
+  private selectedStartPoint = 'depot';
   private startCam: CameraMode = 'chase';
   private camMode: CameraMode = 'chase';
   private prevCamMode: CameraMode = 'chase';
@@ -252,18 +253,27 @@ class KarnapurTramSim {
         this.ui.setPreviewDoorsOpen(false);
         this.rebuildPreviewTram();
         if (this.world && this.mainTrack) this.rebuildPlayerTram();
-        this.ui.syncMenuSelection(this.selectedTram, this.selectedRoute, this.weather.current);
+        this.syncMenuUI();
         this.ui.syncLiveryEditor(this.selectedTram, this.getEffectiveLivery(this.selectedTram));
       },
       onSelectRoute: (id) => {
         this.audio.unlock();
         if (this.selectedRoute === id) return;
         this.selectedRoute = id;
+        this.selectedStartPoint = this.resolveStartPointId(id, this.selectedStartPoint);
         this.weather.setWeather(ROUTE_SPECS[id].defaultWeather, false);
         this.previewWorld?.setWeather(ROUTE_SPECS[id].defaultWeather);
         this.rebuildPreviewTram();
         if (this.world && this.routeBundles.has(id)) this.activateRoute();
-        this.ui.syncMenuSelection(this.selectedTram, this.selectedRoute, this.weather.current);
+        this.syncMenuUI();
+      },
+      onSelectStartPoint: (spId) => {
+        this.audio.unlock();
+        const resolved = this.resolveStartPointId(this.selectedRoute, spId);
+        if (this.selectedStartPoint === resolved) return;
+        this.selectedStartPoint = resolved;
+        if (this.world && this.routeBundles.has(this.selectedRoute)) this.activateRoute();
+        this.syncMenuUI();
       },
       onSelectWeather: (id) => {
         this.audio.unlock();
@@ -336,7 +346,7 @@ class KarnapurTramSim {
         this.selectedTram = nextId;
         this.rebuildPreviewTram();
         if (this.world && this.mainTrack) this.rebuildPlayerTram();
-        this.ui.syncMenuSelection(this.selectedTram, this.selectedRoute, this.weather.current);
+        this.syncMenuUI();
         this.ui.syncLiveryEditor(this.selectedTram, this.getEffectiveLivery(this.selectedTram));
       },
     });
@@ -411,7 +421,7 @@ class KarnapurTramSim {
     this.previewWorld = buildPreviewScene(this.tex);
     this.previewWorld.setWeather(this.weather.current);
     this.rebuildPreviewTram();
-    this.ui.syncMenuSelection(this.selectedTram, this.selectedRoute, this.weather.current);
+    this.syncMenuUI();
     this.ui.setMode('menu');
     this.input.setActive(false);
 
@@ -421,15 +431,21 @@ class KarnapurTramSim {
         this.selectedTram = id;
         this.rebuildPreviewTram();
         if (this.world && this.mainTrack) this.rebuildPlayerTram();
-        this.ui.syncMenuSelection(this.selectedTram, this.selectedRoute, this.weather.current);
+        this.syncMenuUI();
       },
       setRoute: (id: RouteId) => {
         this.selectedRoute = id;
+        this.selectedStartPoint = this.resolveStartPointId(id, this.selectedStartPoint);
         this.weather.setWeather(ROUTE_SPECS[id].defaultWeather, true);
         this.previewWorld.setWeather(ROUTE_SPECS[id].defaultWeather);
         this.rebuildPreviewTram();
         if (this.world && this.routeBundles.has(id)) this.activateRoute();
-        this.ui.syncMenuSelection(this.selectedTram, this.selectedRoute, this.weather.current);
+        this.syncMenuUI();
+      },
+      setStartPoint: (spId: string) => {
+        this.selectedStartPoint = this.resolveStartPointId(this.selectedRoute, spId);
+        if (this.world && this.routeBundles.has(this.selectedRoute)) this.activateRoute();
+        this.syncMenuUI();
       },
       setWeather: (id: WeatherId) => this.setWeather(id, true),
       setCamera: (c: CameraMode, yaw?: number, dist?: number) => {
@@ -686,7 +702,27 @@ class KarnapurTramSim {
     this.activeDepot = null;
   }
 
-  /** Instantaneously switch active route inside the already-built unified city map (spawns inside its depot!) */
+  private resolveStartPointId(routeId: RouteId, preferredId: string): string {
+    const pts = ROUTE_SPECS[routeId].startPoints;
+    if (pts.some((p) => p.id === preferredId)) return preferredId;
+    return pts[0]?.id ?? 'depot';
+  }
+
+  private getSelectedStartPoint(routeId = this.selectedRoute) {
+    const pts = ROUTE_SPECS[routeId].startPoints;
+    return pts.find((p) => p.id === this.selectedStartPoint) ?? pts[0] ?? null;
+  }
+
+  private syncMenuUI(): void {
+    this.ui.syncMenuSelection(
+      this.selectedTram,
+      this.selectedRoute,
+      this.weather.current,
+      this.selectedStartPoint
+    );
+  }
+
+  /** Instantaneously switch active route inside the unified city map (depot pull-out or chosen terminus) */
   private activateRoute(): void {
     const bundle = this.routeBundles.get(this.selectedRoute);
     if (!bundle) return;
@@ -696,14 +732,22 @@ class KarnapurTramSim {
     this.network?.alignSwitchesForRoute(this.selectedRoute, true);
     this.traffic?.setPlayerRoute(this.selectedRoute);
 
-    // Prepare drivable depot exit track for this route (stitched seamlessly onto bundle.mainTrack)
-    const exit = this.network?.getDepotExitForRoute(this.selectedRoute) ?? null;
-    if (exit) {
-      const span = bundle.edgeSpans.find((es) => es.edgeId === exit.targetEdgeId);
-      if (span) {
-        const mergeMainS = bundle.mainTrack.wrapS(span.startS + exit.targetLocalS);
-        exit.track.bridgeTo = { track: bundle.mainTrack, s: mergeMainS };
-        this.activeDepot = { exit, bundle, mergeMainS, passedFork: false };
+    this.selectedStartPoint = this.resolveStartPointId(this.selectedRoute, this.selectedStartPoint);
+    const startPt = this.getSelectedStartPoint(this.selectedRoute);
+    const wantsTerminus = Boolean(
+      startPt && startPt.kind === 'terminus' && startPt.stopId && bundle.spec.stops.some((s) => s.id === startPt.stopId)
+    );
+
+    if (!wantsTerminus) {
+      // Prepare drivable depot exit track for this route (stitched seamlessly onto bundle.mainTrack)
+      const exit = this.network?.getDepotExitForRoute(this.selectedRoute) ?? null;
+      if (exit) {
+        const span = bundle.edgeSpans.find((es) => es.edgeId === exit.targetEdgeId);
+        if (span) {
+          const mergeMainS = bundle.mainTrack.wrapS(span.startS + exit.targetLocalS);
+          exit.track.bridgeTo = { track: bundle.mainTrack, s: mergeMainS };
+          this.activeDepot = { exit, bundle, mergeMainS, passedFork: false };
+        }
       }
     }
 
@@ -755,6 +799,30 @@ class KarnapurTramSim {
         5.5,
         true
       );
+    } else {
+      const startPt = this.getSelectedStartPoint(this.selectedRoute);
+      const termStop =
+        startPt && startPt.kind === 'terminus' && startPt.stopId
+          ? route.stops.find((s) => s.id === startPt.stopId)
+          : undefined;
+      if (termStop && startPt) {
+        const spawnHeadS = baseTrack.wrapS((termStop.s ?? 0) + spec.lengthM * 0.36);
+        this.physics.setActiveTrack(baseTrack, spec, spawnHeadS, route, this.state);
+        this.state.inDepot = false;
+        this.state.depotName = undefined;
+        this.state.activeConnectorId = null;
+        const spPos = baseTrack.sample(spawnHeadS).basePos;
+        this.traffic?.clearNearWorldPos(spPos.x, spPos.z, Math.max(52, spec.lengthM * 2.5));
+        this.physics.setAlert(
+          this.state,
+          spec.isService
+            ? `Конечная «${startPt.label}» · Маршрут №${route.number} (W — ход, N — свободный ход)`
+            : `Конечная «${startPt.label}» · Маршрут №${route.number} · W — ход`,
+          'info',
+          5.0,
+          true
+        );
+      }
     }
     this.input.setFreeDriveMode(false);
     this.audio.setProfile(spec.soundProfile);
@@ -875,6 +943,8 @@ class KarnapurTramSim {
     this.menuPitch = 0.14;
     this.rebuildPreviewTram();
     this.previewWorld.setWeather(this.weather.current);
+    this.selectedStartPoint = this.resolveStartPointId(this.selectedRoute, this.selectedStartPoint);
+    this.syncMenuUI();
     this.ui.syncCamera(this.camMode, Boolean(TRAM_SPECS[this.selectedTram].isService));
     this.camInitialized = false;
   }
@@ -1197,7 +1267,7 @@ class KarnapurTramSim {
   private setWeather(id: WeatherId, instant = false): void {
     this.weather.setWeather(id, instant);
     this.previewWorld?.setWeather(id);
-    this.ui.syncMenuSelection(this.selectedTram, this.selectedRoute, id);
+    this.syncMenuUI();
     if (this.state) {
       if (id === 'monsoon') {
         this.state.wipers = true;
@@ -1644,12 +1714,13 @@ class KarnapurTramSim {
         at.sw.manualOverride = false;
         this.activeTurnout = null;
         this.selectedRoute = destRoute;
+        this.selectedStartPoint = this.resolveStartPointId(destRoute, this.selectedStartPoint);
         this.network.alignSwitchesForRoute(destRoute, false);
         this.mainTrack = destBundle.mainTrack;
         this.state.activeConnectorId = null;
         this.physics.setActiveTrack(destBundle.mainTrack, spec, newHeadS, destBundle.spec, this.state);
         this.ui.setMinimapActiveRoute(destBundle.spec);
-        this.ui.syncMenuSelection(this.selectedTram, this.selectedRoute, this.weather.current);
+        this.syncMenuUI();
         this.physics.setAlert(
           this.state,
           `Переход на маршрут №${destBundle.spec.number} · ${destBundle.spec.shortName}`,
@@ -1670,12 +1741,13 @@ class KarnapurTramSim {
         at.sw.manualOverride = false;
         this.activeTurnout = null;
         this.selectedRoute = destRoute;
+        this.selectedStartPoint = this.resolveStartPointId(destRoute, this.selectedStartPoint);
         this.network.alignSwitchesForRoute(destRoute, false);
         this.mainTrack = destBundle.mainTrack;
         this.state.activeConnectorId = null;
         this.physics.setActiveTrack(destBundle.mainTrack, spec, newHeadS, destBundle.spec, this.state);
         this.ui.setMinimapActiveRoute(destBundle.spec);
-        this.ui.syncMenuSelection(this.selectedTram, this.selectedRoute, this.weather.current);
+        this.syncMenuUI();
         this.physics.setAlert(
           this.state,
           `Выход на маршрут №${destBundle.spec.number} · ${destBundle.spec.shortName}`,

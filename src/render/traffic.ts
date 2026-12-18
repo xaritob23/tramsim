@@ -71,6 +71,8 @@ export interface TrafficSystem {
   setPlayerTram: (playerTramId: TramId) => void;
   /** Remove AI bots on noAiWhenSelected routes when player picks them, and restore when switching away */
   setPlayerRoute: (newPlayerRouteId: RouteId) => void;
+  /** Shifts any AI tram away from the player's chosen terminus spawn point */
+  clearNearWorldPos: (x: number, z: number, minDist?: number) => void;
   dispose: () => void;
 }
 
@@ -1202,6 +1204,21 @@ export function createSharedTrafficSystem(
     update,
     setPlayerTram,
     setPlayerRoute,
+    clearNearWorldPos: (x: number, z: number, minDist = 52) => {
+      const minD2 = minDist * minDist;
+      for (const a of aiTrams) {
+        const len = a.track.totalLength;
+        for (let tries = 0; tries < 8; tries++) {
+          const p = a.track.sample(a.s, _tmpSmp).basePos;
+          const dx = p.x - x;
+          const dz = p.z - z;
+          if (dx * dx + dz * dz >= minD2) break;
+          a.s = a.track.wrapS(a.s + Math.min(180, len * 0.14));
+          a.dwellTimer = 0;
+          a.doorProgress = 0;
+        }
+      }
+    },
     getSameTrackAiS: (routeId: RouteId) =>
       aiTrams.filter((a) => a.routeId === routeId && a.isSameTrack).map((a) => a.s),
     getAllAiTramWorldXZ: () =>

@@ -131,6 +131,16 @@ export interface SignalDef {
   s?: number;
 }
 
+export interface RouteStartPoint {
+  /** 'depot' for depot pull-out, or a terminal stop id on the route */
+  id: string;
+  /** Short label displayed on the start-point selector button */
+  label: string;
+  kind: 'depot' | 'terminus';
+  /** Stop id when kind === 'terminus' */
+  stopId?: string;
+}
+
 export interface RouteSpec {
   id: RouteId;
   number: string;
@@ -158,6 +168,8 @@ export interface RouteSpec {
   stops: StopDef[];
   signals: SignalDef[];
   badges: string[];
+  /** Selectable start locations (depot pull-out + route-specific termini) */
+  startPoints: RouteStartPoint[];
   /** Number of AI trams to spawn */
   aiTramCount: number;
   /** Number of right-hand street traffic vehicles */

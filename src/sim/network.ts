@@ -1129,6 +1129,44 @@ export function buildSharedTramNetwork(): TramNetwork {
     ],
     signals: [{ id: 'sig_nw_1', distBeforeEnd: 9, cycleSec: 28, phaseSec: 14 }],
   });
+  // Sync t_temple_entry's identical north-running wire segment (z >= -982) with cor_nw BEFORE concatClosedEdges
+  // so Route 14 and Route 1 share the exact same polygonal wire and Route 14's pole tracks cor_nw's wire to 0.00 mm!
+  {
+    const tEnt = edges.get('t_temple_entry')!.spline;
+    const cNw = edges.get('cor_nw')!.spline;
+    const splitIdx = Math.max(0, tEnt.samples.findIndex((sm) => sm.basePos.z <= -982));
+    if (splitIdx > 2 && splitIdx < tEnt.count - 2) {
+      const sOff = tEnt.samples[splitIdx].s;
+      const splitWirePt = cNw.sampleWire(sOff, new THREE.Vector3());
+      const mergedSs: number[] = [];
+      const mergedPts: THREE.Vector3[] = [];
+      for (let k = 0; k < cNw.wireAnchorSs.length; k++) {
+        const cs = cNw.wireAnchorSs[k];
+        if (cs < sOff - 0.05) {
+          mergedSs.push(cs);
+          mergedPts.push(cNw.wireAnchorPts[k].clone());
+        }
+      }
+      mergedSs.push(sOff);
+      mergedPts.push(splitWirePt.clone());
+      for (let k = 0; k < tEnt.wireAnchorSs.length; k++) {
+        const gs = tEnt.wireAnchorSs[k];
+        if (gs > sOff + 0.05) {
+          mergedSs.push(gs);
+          mergedPts.push(tEnt.wireAnchorPts[k].clone());
+        }
+      }
+      tEnt.wireAnchorSs.length = 0;
+      tEnt.wireAnchorPts.length = 0;
+      tEnt.wireAnchorSs.push(...mergedSs);
+      tEnt.wireAnchorPts.push(...mergedPts);
+      for (let i = 0; i <= splitIdx; i++) {
+        const sm = cNw.sample(tEnt.samples[i].s);
+        tEnt.samples[i].wireY = sm.wireY;
+        tEnt.samples[i].wireDx = sm.wireDx;
+      }
+    }
+  }
 
   // SW Outer: Ремесленники · Южные сады · Пр. Ткачей (W2_S_out -> SW_S_in)
   addEdge({
