@@ -4869,7 +4869,21 @@ export async function buildSharedWorldAsync(
           }
         }
         buildAgedRails(root, appTrack, tex, rng, 1, true);
-        buildCatenary(root, appTrack, tex, rng, 0, lampBulbMat, false, () => true, false, true);
+        // Temple return line (t_temple_exit) gets its own street-style poles on the western side, away from cor_nw;
+        // the approach to the mountain entry (t_temple_entry) still shares cor_nw's poles, so it stays pole-free
+        const isTempleReturn = item.id === 't_temple_exit';
+        buildCatenary(
+          root,
+          appTrack,
+          tex,
+          rng,
+          isTempleReturn ? 3.45 : 0,
+          lampBulbMat,
+          false,
+          isTempleReturn ? (s, px, pz) => s.zone === 'alley' || !isPoleClearOfOtherTracks(px, pz, item.id) : () => true,
+          false,
+          true
+        );
         continue;
       }
       const turnoutNoMsg = item.id === 't_NW_N_to_NW_E';
