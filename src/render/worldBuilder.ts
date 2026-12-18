@@ -1809,7 +1809,8 @@ function buildTempleOverpass(root: THREE.Group, track: TrackSpline): void {
   const DECK_TOP = -0.3;
   const DECK_BOT = -1.05;
   const DECK_HW = 2.0;
-  const MAST_LAT = -1.5;
+  // Lateral offsets: right vector of the return line points west (-X), so +lat is the western deck edge (away from cor_nw)
+  const MAST_LAT = 1.5;
   const concreteMat = new THREE.MeshStandardMaterial({ color: '#8d8a84', roughness: 0.9, metalness: 0.02, side: THREE.DoubleSide });
   const ironMat = new THREE.MeshStandardMaterial({ color: '#3e4246', roughness: 0.55, metalness: 0.6 });
 
@@ -1866,16 +1867,16 @@ function buildTempleOverpass(root: THREE.Group, track: TrackSpline): void {
   for (let i = 0; i < smps.length; i += pierStride) {
     const s = smps[i];
     if (!onDeck(s) || inFlatSpan(s)) continue;
-    addPier(s, -1.6);
+    addPier(s, 1.8);
   }
-  // Deck ends (the flat span's pier pair sits at the western deck edge, clear of the cor_nw rails)
-  for (const z of [TEMPLE_OVERPASS.zDeckEnd, TEMPLE_OVERPASS.zDeckStart]) {
+  // Deck ends: the south pier sits at the deck edge; the north pier steps 8 m further out, past the cor_nw bend
+  for (const z of [TEMPLE_OVERPASS.zDeckEnd, TEMPLE_OVERPASS.zDeckStart - 8]) {
     let best: TrackSample | null = null;
     for (const s of smps) {
       if (!onDeck(s)) continue;
       if (!best || Math.abs(s.basePos.z - z) < Math.abs(best.basePos.z - z)) best = s;
     }
-    if (best) addPier(best, -1.6);
+    if (best) addPier(best, 1.8);
   }
 
   // 3. Contact-wire masts on the deck edge at every pole anchor, with a cantilever out to the wire
