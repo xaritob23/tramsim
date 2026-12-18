@@ -366,7 +366,7 @@ export function buildSharedTramNetwork(): TramNetwork {
     { id: 'NE', name: 'Северный мост (Восток)', x: 440, z: -780, halfSize: 40, setback: HUB_SETBACK },
     { id: 'SW', name: 'Южный мост (Запад)', x: -440, z: 780, halfSize: 40, setback: HUB_SETBACK },
     { id: 'SE', name: 'Южный мост (Восток)', x: 440, z: 780, halfSize: 40, setback: HUB_SETBACK },
-    { id: 'S2', name: 'Развилка «Шоссе М-4»', x: 900, z: 1040, halfSize: 40, setback: HUB_SETBACK },
+    { id: 'S2', name: 'Шоссе М-4', x: 900, z: 1040, halfSize: 40, setback: HUB_SETBACK },
   ];
 
   const ports = new Map<string, NetworkPort>();
@@ -474,8 +474,8 @@ export function buildSharedTramNetwork(): TramNetwork {
     isSpine: true,
     classifyRouteId: 'route4',
     stops: [
-      { id: 'st_hall_e', name: 'Сквер Ратуши', subtitle: 'К мосту Карна', u: 0.24, busyness: 10 },
-      { id: 'st_esp_e', name: 'Западная эспланада', subtitle: 'Бульварная аллея', u: 0.78, busyness: 9 },
+      { id: 'st_hall_e', name: 'Сквер Ратуши', subtitle: '', u: 0.24, busyness: 10 },
+      { id: 'st_esp_e', name: 'Западная эспланада', subtitle: '', u: 0.78, busyness: 9 },
     ],
     signals: [{ id: 'sig_w1_w', distBeforeEnd: 9, cycleSec: 28, phaseSec: 0 }],
   });
@@ -491,8 +491,8 @@ export function buildSharedTramNetwork(): TramNetwork {
     isSpine: true,
     classifyRouteId: 'route4',
     stops: [
-      { id: 'st_esp_w', name: 'Западная эспланада', subtitle: 'От моста Карна', u: 0.24, busyness: 9 },
-      { id: 'st_hall_w', name: 'Площадь Ратуши', subtitle: 'Пересадка к лесу и рынку', u: 0.76, busyness: 11 },
+      { id: 'st_esp_w', name: 'Западная эспланада', subtitle: '', u: 0.24, busyness: 9 },
+      { id: 'st_hall_w', name: 'Площадь Ратуши', subtitle: '', u: 0.76, busyness: 11 },
     ],
     signals: [{ id: 'sig_w_esp', distBeforeEnd: 9, cycleSec: 28, phaseSec: 0 }],
   });
@@ -546,8 +546,8 @@ export function buildSharedTramNetwork(): TramNetwork {
     isSpine: true,
     classifyRouteId: 'route4',
     stops: [
-      { id: 'st_be_e', name: 'Вокзальный пр.', subtitle: 'Спуск с моста Карна', u: 0.24, busyness: 9 },
-      { id: 'st_arc_e', name: 'Торговые аркады', subtitle: 'К вокзалу Карнапур', u: 0.78, busyness: 10 },
+      { id: 'st_be_e', name: 'Вокзальный пр.', subtitle: '', u: 0.24, busyness: 9 },
+      { id: 'st_arc_e', name: 'Торговые аркады', subtitle: '', u: 0.78, busyness: 10 },
     ],
     signals: [{ id: 'sig_e_blvd', distBeforeEnd: 9, cycleSec: 28, phaseSec: 0 }],
   });
@@ -563,8 +563,8 @@ export function buildSharedTramNetwork(): TramNetwork {
     isSpine: true,
     classifyRouteId: 'route4',
     stops: [
-      { id: 'st_be_w', name: 'Привокзальная пл.', subtitle: 'От вокзала и порта', u: 0.24, busyness: 10 },
-      { id: 'st_arc_w', name: 'Восточная застава', subtitle: 'К мосту Карна', u: 0.78, busyness: 9 },
+      { id: 'st_be_w', name: 'Привокзальная пл.', subtitle: '', u: 0.24, busyness: 10 },
+      { id: 'st_arc_w', name: 'Восточная застава', subtitle: '', u: 0.78, busyness: 9 },
     ],
     signals: [{ id: 'sig_e_ret', distBeforeEnd: 9, cycleSec: 28, phaseSec: 0 }],
   });
@@ -653,7 +653,7 @@ export function buildSharedTramNetwork(): TramNetwork {
     turnSide: 0,
     classifyRouteId: 'route4',
     stops: [
-      { id: 'st_station', name: 'Вокзал Карнапур', subtitle: 'Конечная · Главный узел', u: 0.5, busyness: 12 },
+      { id: 'st_station', name: 'Вокзал Карнапур', subtitle: '', u: 0.5, busyness: 12 },
     ],
   });
 
@@ -668,7 +668,7 @@ export function buildSharedTramNetwork(): TramNetwork {
     turnSide: 0,
     classifyRouteId: 'route4',
     stops: [
-      { id: 'st_depot_w', name: 'Ратушное кольцо', subtitle: 'Западный терминал · отстой', u: 0.5, busyness: 9 },
+      { id: 'st_depot_w', name: 'Ратушное кольцо', subtitle: '', u: 0.5, busyness: 9 },
     ],
   });
 
@@ -677,56 +677,56 @@ export function buildSharedTramNetwork(): TramNetwork {
     id: 'loop_nw',
     from: 'NW_E_in',
     to: 'NW_E_out',
-    label: 'Кольцо «Северная» (отстой)',
+    label: 'Кольцо «Северная»',
     curve: buildBalloonLoop(ports.get('NW_E_in')!, ports.get('NW_E_out')!, -1, 102, 34),
     isLoop: true,
     allowCars: false,
     turnSide: 0,
     classifyRouteId: 'route18',
     stops: [
-      { id: 'st_loop_nw', name: 'К/ст «Северная»', subtitle: 'Разворотное кольцо · отстой', u: 0.5, busyness: 4 },
+      { id: 'st_loop_nw', name: 'К/ст «Северная»', subtitle: '', u: 0.5, busyness: 4 },
     ],
   });
   addEdge({
     id: 'loop_ne',
     from: 'NE_W_in',
     to: 'NE_W_out',
-    label: 'Кольцо «Порт» (отстой)',
+    label: 'Кольцо «Порт»',
     curve: buildBalloonLoop(ports.get('NE_W_in')!, ports.get('NE_W_out')!, 1, 102, 34),
     isLoop: true,
     allowCars: false,
     turnSide: 0,
     classifyRouteId: 'route1',
     stops: [
-      { id: 'st_loop_ne', name: 'К/ст «Порт и Доки»', subtitle: 'Разворотное кольцо · отстой', u: 0.5, busyness: 4 },
+      { id: 'st_loop_ne', name: 'К/ст «Порт и Доки»', subtitle: '', u: 0.5, busyness: 4 },
     ],
   });
   addEdge({
     id: 'loop_sw',
     from: 'SW_E_in',
     to: 'SW_E_out',
-    label: 'Кольцо «Южная» (отстой)',
+    label: 'Кольцо «Южная»',
     curve: buildBalloonLoop(ports.get('SW_E_in')!, ports.get('SW_E_out')!, -1, 102, 34),
     isLoop: true,
     allowCars: false,
     turnSide: 0,
     classifyRouteId: 'route22',
     stops: [
-      { id: 'st_loop_sw', name: 'К/ст «Южный мост»', subtitle: 'Разворотное кольцо · отстой', u: 0.5, busyness: 4 },
+      { id: 'st_loop_sw', name: 'К/ст «Южный мост»', subtitle: '', u: 0.5, busyness: 4 },
     ],
   });
   addEdge({
     id: 'loop_se',
     from: 'SE_W_in',
     to: 'SE_W_out',
-    label: 'Кольцо «Восточная» (отстой)',
+    label: 'Кольцо «Восточная»',
     curve: buildBalloonLoop(ports.get('SE_W_in')!, ports.get('SE_W_out')!, 1, 102, 34),
     isLoop: true,
     allowCars: false,
     turnSide: 0,
     classifyRouteId: 'route7',
     stops: [
-      { id: 'st_loop_se', name: 'К/ст «Юго-Восточная»', subtitle: 'Разворотное кольцо · отстой', u: 0.5, busyness: 4 },
+      { id: 'st_loop_se', name: 'К/ст «Юго-Восточная»', subtitle: '', u: 0.5, busyness: 4 },
     ],
   });
 
@@ -737,7 +737,7 @@ export function buildSharedTramNetwork(): TramNetwork {
     id: 'cor_alley',
     from: 'W2_N_out',
     to: 'W1_N_in',
-    label: 'Торговый переулок (10 км/ч)',
+    label: 'Торговый переулок',
     allowCars: false,
     curve: buildFilletedPath(
       [
@@ -755,9 +755,9 @@ export function buildSharedTramNetwork(): TramNetwork {
     classifyRouteId: 'route9',
     wearMultiplier: 1.25,
     stops: [
-      { id: 'st_al_spice', name: 'Лавка пряностей', subtitle: 'Узкий переулок · 10 км/ч', u: 0.3, busyness: 7 },
-      { id: 'st_al_rows', name: 'Торговые ряды', subtitle: 'Старый базар · центр', u: 0.5, busyness: 10 },
-      { id: 'st_al_tea', name: 'Чайный переулок', subtitle: 'Выезд к Парку Раджбаг', u: 0.72, busyness: 6 },
+      { id: 'st_al_spice', name: 'Лавка пряностей', subtitle: '', u: 0.3, busyness: 7 },
+      { id: 'st_al_rows', name: 'Торговые ряды', subtitle: '', u: 0.5, busyness: 10 },
+      { id: 'st_al_tea', name: 'Чайный переулок', subtitle: '', u: 0.72, busyness: 6 },
     ],
     signals: [{ id: 'sig_alley_w1', distBeforeEnd: 9, cycleSec: 28, phaseSec: 14 }],
   });
@@ -804,25 +804,25 @@ export function buildSharedTramNetwork(): TramNetwork {
     id: 'cor_forest',
     from: 'W2_W_out',
     to: 'W2_W_in',
-    label: 'Большой Сосновый бор (однопутка)',
+    label: 'Большой Сосновый бор',
     curve: new ElevatedCurve(forestPath, (x, z) => getForestElevation(x, z)),
     isSingleTrack: true,
     turnSide: 1,
     classifyRouteId: 'route12',
     allowCars: false,
     stops: [
-      { id: 'st_f_edge', name: 'Опушка леса', subtitle: 'Выход из города', u: 0.05, busyness: 7, isForest: true },
-      { id: 'st_f_mill', name: 'Старая лесопилка', subtitle: 'Северный въезд в бор', u: 0.13, busyness: 4, isForest: true },
-      { id: 'st_f_ridge', name: 'Северный гребень', subtitle: 'Хвойная просека', u: 0.21, busyness: 4, isForest: true },
-      { id: 'st_f_brook', name: 'Ручей Светлый', subtitle: 'Тихий мостик', u: 0.29, busyness: 4, isForest: true },
-      { id: 'st_f_pine', name: 'Сосновый бор', subtitle: 'Вековые сосны', u: 0.37, busyness: 5, isForest: true },
-      { id: 'st_f_glade', name: 'Дальние мхи', subtitle: 'Заповедный холм', u: 0.44, busyness: 3, isForest: true },
-      { id: 'st_f_pass', name: 'Берёзовый разъезд', subtitle: 'Лесной разъезд', u: 0.5, busyness: 6, isForest: true },
-      { id: 'st_f_cape', name: 'Сосновый мыс', subtitle: 'Дальний поворот', u: 0.58, busyness: 5, isForest: true },
-      { id: 'st_f_lake', name: 'Озеро Сосновое', subtitle: 'Тропа к причалу', u: 0.67, busyness: 8, isForest: true },
-      { id: 'st_f_camp', name: 'Лесная станция', subtitle: 'Турбаза и тропы', u: 0.76, busyness: 6, isForest: true },
-      { id: 'st_f_rng', name: 'Кордон лесника', subtitle: 'Южный холм', u: 0.85, busyness: 3, isForest: true },
-      { id: 'st_f_mead', name: 'Грибная поляна', subtitle: 'Перед опушкой', u: 0.94, busyness: 5, isForest: true },
+      { id: 'st_f_edge', name: 'Опушка леса', subtitle: '', u: 0.05, busyness: 7, isForest: true },
+      { id: 'st_f_mill', name: 'Старая лесопилка', subtitle: '', u: 0.13, busyness: 4, isForest: true },
+      { id: 'st_f_ridge', name: 'Северный гребень', subtitle: '', u: 0.21, busyness: 4, isForest: true },
+      { id: 'st_f_brook', name: 'Ручей Светлый', subtitle: '', u: 0.29, busyness: 4, isForest: true },
+      { id: 'st_f_pine', name: 'Сосновый бор', subtitle: '', u: 0.37, busyness: 5, isForest: true },
+      { id: 'st_f_glade', name: 'Дальние мхи', subtitle: '', u: 0.44, busyness: 3, isForest: true },
+      { id: 'st_f_pass', name: 'Берёзовый разъезд', subtitle: '', u: 0.5, busyness: 6, isForest: true },
+      { id: 'st_f_cape', name: 'Сосновый мыс', subtitle: '', u: 0.58, busyness: 5, isForest: true },
+      { id: 'st_f_lake', name: 'Озеро Сосновое', subtitle: '', u: 0.67, busyness: 8, isForest: true },
+      { id: 'st_f_camp', name: 'Лесная станция', subtitle: '', u: 0.76, busyness: 6, isForest: true },
+      { id: 'st_f_rng', name: 'Кордон лесника', subtitle: '', u: 0.85, busyness: 3, isForest: true },
+      { id: 'st_f_mead', name: 'Грибная поляна', subtitle: '', u: 0.94, busyness: 5, isForest: true },
     ],
     // Strictly ZERO traffic signals in the forest!
     signals: [],
@@ -852,7 +852,7 @@ export function buildSharedTramNetwork(): TramNetwork {
       id: 't_temple_entry',
       from: 'NW_N_out',
       to: 'T_FORK_N',
-      label: 'Горная ветка · Храм Сурья-Мандир (№14)',
+      label: 'Храм Сурья-Мандир',
       curve: entryPath,
       isSingleTrack: true,
       isTempleApproach: true,
@@ -879,7 +879,7 @@ export function buildSharedTramNetwork(): TramNetwork {
       id: 'cor_temple_stem_up',
       from: 'T_FORK_N',
       to: 'T_SUMMIT_in',
-      label: 'Подъём к храму Сурья-Мандир (однопутка)',
+      label: 'Подъём к храму Сурья-Мандир',
       curve: new ElevatedCurve(templeStemPath, (x, z) => getTempleElevation(x, z)),
       isSingleTrack: true,
       isTemple: true,
@@ -888,9 +888,9 @@ export function buildSharedTramNetwork(): TramNetwork {
       wearMultiplier: 1.18,
       allowCars: false,
       stops: [
-        { id: 'st_tmp_gate_u', name: 'Ворота заповедника', subtitle: 'Въезд в тенистый лес', u: 0.08, busyness: 6, isForest: true },
-        { id: 'st_tmp_gorge_u', name: 'Тенистое ущелье', subtitle: 'Горная просека', u: 0.42, busyness: 4, isForest: true },
-        { id: 'st_tmp_bend_u', name: 'Храмовый серпантин', subtitle: 'Смотровой склон', u: 0.76, busyness: 5, isForest: true },
+        { id: 'st_tmp_gate_u', name: 'Ворота заповедника', subtitle: '', u: 0.08, busyness: 6, isForest: true },
+        { id: 'st_tmp_gorge_u', name: 'Тенистое ущелье', subtitle: '', u: 0.42, busyness: 4, isForest: true },
+        { id: 'st_tmp_bend_u', name: 'Храмовый серпантин', subtitle: '', u: 0.76, busyness: 5, isForest: true },
       ],
       signals: [],
     });
@@ -944,7 +944,7 @@ export function buildSharedTramNetwork(): TramNetwork {
       wearMultiplier: 1.05,
       allowCars: false,
       stops: [
-        { id: 'st_tmp_summit', name: 'Храм Сурья-Мандир', subtitle: 'Конечная · Вершина горы', u: 0.5, busyness: 12, isForest: true },
+        { id: 'st_tmp_summit', name: 'Храм Сурья-Мандир', subtitle: '', u: 0.5, busyness: 12, isForest: true },
       ],
       signals: [],
     });
@@ -956,7 +956,7 @@ export function buildSharedTramNetwork(): TramNetwork {
       id: 'cor_temple_stem_dn',
       from: 'T_SUMMIT_out',
       to: 'T_FORK_S',
-      label: 'Спуск от храма Сурья-Мандир (однопутка)',
+      label: 'Спуск от храма Сурья-Мандир',
       curve: templeStemPath,
       precomputedSpline: revSpline,
       isSingleTrack: true,
@@ -966,9 +966,9 @@ export function buildSharedTramNetwork(): TramNetwork {
       classifyRouteId: 'route14',
       allowCars: false,
       stops: [
-        { id: 'st_tmp_bend_d', name: 'Храмовый серпантин', subtitle: 'К центру города', u: 0.24, busyness: 4, isForest: true },
-        { id: 'st_tmp_gorge_d', name: 'Тенистое ущелье', subtitle: 'К центру города', u: 0.58, busyness: 4, isForest: true },
-        { id: 'st_tmp_gate_d', name: 'Ворота заповедника', subtitle: 'К Северному мосту', u: 0.92, busyness: 6, isForest: true },
+        { id: 'st_tmp_bend_d', name: 'Храмовый серпантин', subtitle: '', u: 0.24, busyness: 4, isForest: true },
+        { id: 'st_tmp_gorge_d', name: 'Тенистое ущелье', subtitle: '', u: 0.58, busyness: 4, isForest: true },
+        { id: 'st_tmp_gate_d', name: 'Ворота заповедника', subtitle: '', u: 0.92, busyness: 6, isForest: true },
       ],
       signals: [],
     });
@@ -987,7 +987,7 @@ export function buildSharedTramNetwork(): TramNetwork {
       id: 't_temple_exit',
       from: 'T_FORK_S',
       to: 'NW_N_in',
-      label: 'Спуск к Северному мосту (№14)',
+      label: 'Северный мост',
       curve: exitPath,
       isSingleTrack: true,
       isTempleApproach: true,
@@ -1019,9 +1019,9 @@ export function buildSharedTramNetwork(): TramNetwork {
     ),
     classifyRouteId: 'route1',
     stops: [
-      { id: 'st_nw_post', name: 'Главпочтамт', subtitle: 'Старые аркады', u: 0.14, busyness: 8 },
-      { id: 'st_nw_park', name: 'Аллея Раджбаг', subtitle: 'Обособленная линия в парке', u: 0.45, busyness: 7 },
-      { id: 'st_nw_north', name: 'Северная лужайка', subtitle: 'К Северному арковому мосту', u: 0.78, busyness: 7 },
+      { id: 'st_nw_post', name: 'Главпочтамт', subtitle: '', u: 0.14, busyness: 8 },
+      { id: 'st_nw_park', name: 'Аллея Раджбаг', subtitle: '', u: 0.45, busyness: 7 },
+      { id: 'st_nw_north', name: 'Северная лужайка', subtitle: '', u: 0.78, busyness: 7 },
     ],
     signals: [],
   });
@@ -1045,9 +1045,9 @@ export function buildSharedTramNetwork(): TramNetwork {
     ),
     classifyRouteId: 'route18',
     stops: [
-      { id: 'st_ne_wh', name: 'Портовые склады', subtitle: 'У Северного моста', u: 0.18, busyness: 8 },
-      { id: 'st_ne_pier', name: 'Грузовые причалы', subtitle: 'Краны и контейнеры', u: 0.52, busyness: 9 },
-      { id: 'st_ne_ind', name: 'Промплощадка', subtitle: 'К вокзалу и мосту Карна', u: 0.84, busyness: 8 },
+      { id: 'st_ne_wh', name: 'Портовые склады', subtitle: '', u: 0.18, busyness: 8 },
+      { id: 'st_ne_pier', name: 'Грузовые причалы', subtitle: '', u: 0.52, busyness: 9 },
+      { id: 'st_ne_ind', name: 'Промплощадка', subtitle: '', u: 0.84, busyness: 8 },
     ],
     signals: [{ id: 'sig_ne_dock', distBeforeEnd: 9, cycleSec: 28, phaseSec: 14 }],
   });
@@ -1071,9 +1071,9 @@ export function buildSharedTramNetwork(): TramNetwork {
     ),
     classifyRouteId: 'route7',
     stops: [
-      { id: 'st_sw_bay', name: 'Южный причал', subtitle: 'У вантового моста', u: 0.2, busyness: 8 },
-      { id: 'st_sw_emb', name: 'Южная набережная', subtitle: 'Тихий путь вдоль Карны', u: 0.52, busyness: 7 },
-      { id: 'st_sw_mkt', name: 'Южный рынок', subtitle: 'Брусчатка · базар', u: 0.84, busyness: 12 },
+      { id: 'st_sw_bay', name: 'Южный причал', subtitle: '', u: 0.2, busyness: 8 },
+      { id: 'st_sw_emb', name: 'Южная набережная', subtitle: '', u: 0.52, busyness: 7 },
+      { id: 'st_sw_mkt', name: 'Южный рынок', subtitle: '', u: 0.84, busyness: 12 },
     ],
     signals: [{ id: 'sig_sw_mkt', distBeforeEnd: 9, cycleSec: 28, phaseSec: 14 }],
   });
@@ -1097,9 +1097,9 @@ export function buildSharedTramNetwork(): TramNetwork {
     ),
     classifyRouteId: 'route22',
     stops: [
-      { id: 'st_se_prom', name: 'Восточная набережная', subtitle: 'Выделенка у реки', u: 0.24, busyness: 8 },
-      { id: 'st_se_ghat', name: 'Южные ступени', subtitle: 'Парковый берег', u: 0.56, busyness: 7 },
-      { id: 'st_se_cbl', name: 'Вантовая площадь', subtitle: 'К Южному мосту', u: 0.84, busyness: 8 },
+      { id: 'st_se_prom', name: 'Восточная набережная', subtitle: '', u: 0.24, busyness: 8 },
+      { id: 'st_se_ghat', name: 'Южные ступени', subtitle: '', u: 0.56, busyness: 7 },
+      { id: 'st_se_cbl', name: 'Вантовая площадь', subtitle: '', u: 0.84, busyness: 8 },
     ],
     signals: [],
   });
@@ -1122,10 +1122,10 @@ export function buildSharedTramNetwork(): TramNetwork {
     ),
     classifyRouteId: 'route1',
     stops: [
-      { id: 'st_nw_obs', name: 'Старая обсерватория', subtitle: 'Северная возвышенность', u: 0.22, busyness: 7 },
-      { id: 'st_nw_thtr', name: 'Северный театр', subtitle: 'Зелёный проспект', u: 0.42, busyness: 9 },
-      { id: 'st_nw_west', name: 'Западная слобода', subtitle: 'Жилые кварталы', u: 0.66, busyness: 8 },
-      { id: 'st_nw_gate', name: 'Ратушные ворота', subtitle: 'К площади Ратуши', u: 0.88, busyness: 9 },
+      { id: 'st_nw_obs', name: 'Старая обсерватория', subtitle: '', u: 0.22, busyness: 7 },
+      { id: 'st_nw_thtr', name: 'Северный театр', subtitle: '', u: 0.42, busyness: 9 },
+      { id: 'st_nw_west', name: 'Западная слобода', subtitle: '', u: 0.66, busyness: 8 },
+      { id: 'st_nw_gate', name: 'Ратушные ворота', subtitle: '', u: 0.88, busyness: 9 },
     ],
     signals: [{ id: 'sig_nw_1', distBeforeEnd: 9, cycleSec: 28, phaseSec: 14 }],
   });
@@ -1185,10 +1185,10 @@ export function buildSharedTramNetwork(): TramNetwork {
     ),
     classifyRouteId: 'route7',
     stops: [
-      { id: 'st_sw_crft', name: 'Ул. Ремесленников', subtitle: 'Южный квартал', u: 0.14, busyness: 8 },
-      { id: 'st_sw_sub', name: 'Южные сады', subtitle: 'Старые усадьбы', u: 0.34, busyness: 7 },
-      { id: 'st_sw_mead', name: 'Дальняя поляна', subtitle: 'Выделенный путь в парке', u: 0.58, busyness: 6 },
-      { id: 'st_sw_weav', name: 'Пр. Ткачей', subtitle: 'К Южному вантовому мосту', u: 0.82, busyness: 10 },
+      { id: 'st_sw_crft', name: 'Ул. Ремесленников', subtitle: '', u: 0.14, busyness: 8 },
+      { id: 'st_sw_sub', name: 'Южные сады', subtitle: '', u: 0.34, busyness: 7 },
+      { id: 'st_sw_mead', name: 'Дальняя поляна', subtitle: '', u: 0.58, busyness: 6 },
+      { id: 'st_sw_weav', name: 'Пр. Ткачей', subtitle: '', u: 0.82, busyness: 10 },
     ],
     signals: [{ id: 'sig_sw_1', distBeforeEnd: 9, cycleSec: 28, phaseSec: 14 }],
   });
@@ -1216,11 +1216,11 @@ export function buildSharedTramNetwork(): TramNetwork {
     ),
     classifyRouteId: 'route18',
     stops: [
-      { id: 'st_ne_dep', name: 'Депо Северное', subtitle: 'Перед каналом Сагар', u: 0.1, busyness: 7 },
-      { id: 'st_ne_can', name: 'Канал Сагар', subtitle: 'Железный мост и насыпь', u: 0.28, busyness: 6 },
-      { id: 'st_ne_step', name: 'Северный пустырь', subtitle: 'Промветка без дороги', u: 0.44, busyness: 5 },
-      { id: 'st_ne_cape', name: 'Северный маяк', subtitle: 'Крайняя северная точка', u: 0.62, busyness: 7 },
-      { id: 'st_ne_yard', name: 'Северный терминал', subtitle: 'К Северному мосту', u: 0.84, busyness: 8 },
+      { id: 'st_ne_dep', name: 'Депо Северное', subtitle: '', u: 0.1, busyness: 7 },
+      { id: 'st_ne_can', name: 'Канал Сагар', subtitle: '', u: 0.28, busyness: 6 },
+      { id: 'st_ne_step', name: 'Северный пустырь', subtitle: '', u: 0.44, busyness: 5 },
+      { id: 'st_ne_cape', name: 'Северный маяк', subtitle: '', u: 0.62, busyness: 7 },
+      { id: 'st_ne_yard', name: 'Северный терминал', subtitle: '', u: 0.84, busyness: 8 },
     ],
     signals: [{ id: 'sig_ne_1', distBeforeEnd: 9, cycleSec: 28, phaseSec: 14 }],
   });
@@ -1241,7 +1241,7 @@ export function buildSharedTramNetwork(): TramNetwork {
     ),
     classifyRouteId: 'route22',
     stops: [
-      { id: 'st_se_univ', name: 'Университетский пр.', subtitle: 'Учебный городок', u: 0.52, busyness: 11 },
+      { id: 'st_se_univ', name: 'Университетский пр.', subtitle: '', u: 0.52, busyness: 11 },
     ],
     signals: [
       { id: 'sig_se_1', distBeforeEnd: 9, cycleSec: 28, phaseSec: 0 },
@@ -1265,10 +1265,10 @@ export function buildSharedTramNetwork(): TramNetwork {
     ),
     classifyRouteId: 'route22',
     stops: [
-      { id: 'st_se_lib', name: 'Библиотека', subtitle: 'Книжные аркады', u: 0.14, busyness: 8 },
-      { id: 'st_se_tech', name: 'Технопарк «Восток»', subtitle: 'Деловой квартал', u: 0.38, busyness: 10 },
-      { id: 'st_se_bot', name: 'Ботанический сад', subtitle: 'Зелёная линия без дороги', u: 0.64, busyness: 7 },
-      { id: 'st_se_stu', name: 'Аллея студентов', subtitle: 'К вокзалу Карнапур', u: 0.86, busyness: 9 },
+      { id: 'st_se_lib', name: 'Библиотека', subtitle: '', u: 0.14, busyness: 8 },
+      { id: 'st_se_tech', name: 'Технопарк «Восток»', subtitle: '', u: 0.38, busyness: 10 },
+      { id: 'st_se_bot', name: 'Ботанический сад', subtitle: '', u: 0.64, busyness: 7 },
+      { id: 'st_se_stu', name: 'Аллея студентов', subtitle: '', u: 0.86, busyness: 9 },
     ],
     signals: [
       { id: 'sig_se_2', distBeforeEnd: 9, cycleSec: 28, phaseSec: 14 },
@@ -1302,13 +1302,13 @@ export function buildSharedTramNetwork(): TramNetwork {
     classifyRouteId: 'route31',
     wearMultiplier: 0.88,
     stops: [
-      { id: 'st_vil_m4_out', name: 'Шоссе М-4 · Выезд', subtitle: 'В сторону деревни', u: 0.08, busyness: 6 },
-      { id: 'st_vil_azs', name: 'АЗС «Восточная»', subtitle: 'Вдоль трассы М-4', u: 0.19, busyness: 4 },
-      { id: 'st_vil_field', name: 'Пшеничное поле', subtitle: 'Поворот к Луговой', u: 0.3, busyness: 4 },
-      { id: 'st_vil_edge', name: 'д. Луговая · Околица', subtitle: 'Восточная улица', u: 0.44, busyness: 7 },
-      { id: 'st_vil_pond', name: 'Сельский пруд и часовня', subtitle: 'Центр деревни Луговая', u: 0.56, busyness: 9 },
-      { id: 'st_vil_shop', name: 'Сельмаг · д. Луговая', subtitle: 'Западная улица', u: 0.68, busyness: 6 },
-      { id: 'st_vil_m4_in', name: 'Трасса М-4 (в город)', subtitle: 'К Университетскому пр.', u: 0.86, busyness: 5 },
+      { id: 'st_vil_m4_out', name: 'Шоссе М-4', subtitle: '', u: 0.08, busyness: 6 },
+      { id: 'st_vil_azs', name: 'АЗС «Восточная»', subtitle: '', u: 0.19, busyness: 4 },
+      { id: 'st_vil_field', name: 'Пшеничное поле', subtitle: '', u: 0.3, busyness: 4 },
+      { id: 'st_vil_edge', name: 'Околица', subtitle: '', u: 0.44, busyness: 7 },
+      { id: 'st_vil_pond', name: 'Сельский пруд', subtitle: '', u: 0.56, busyness: 9 },
+      { id: 'st_vil_shop', name: 'Сельмаг', subtitle: '', u: 0.68, busyness: 6 },
+      { id: 'st_vil_m4_in', name: 'Трасса М-4', subtitle: '', u: 0.86, busyness: 5 },
     ],
     signals: [],
   });

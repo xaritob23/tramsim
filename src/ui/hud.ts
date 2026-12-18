@@ -72,7 +72,6 @@ export interface UiCallbacks {
   onToggleGrinder: () => void;
   onToggleBeacons: () => void;
   onToggleFloodlight: () => void;
-  onToggleFreeDrive: () => void;
   onToggleHud: () => void;
   onToggleSwitch: () => void;
   onLiveryChange: (livery: TramLivery | null) => void;
@@ -162,7 +161,6 @@ export class SimUI {
   private doorPillsEl = document.getElementById('hud-door-pills')!;
   private renderedDoorCount = -1;
   private serviceStrip = document.getElementById('service-strip')!;
-  private srvFreeBtn = document.getElementById('srv-free')!;
   private srvTowerBtn = document.getElementById('srv-tower')!;
   private srvGrinderBtn = document.getElementById('srv-grinder')!;
   private srvBeaconsBtn = document.getElementById('srv-beacons')!;
@@ -210,7 +208,9 @@ export class SimUI {
   private selectedTram: TramId = 'stk002';
   private selectedRoute: RouteId = 'route4';
   private selectedWeather: WeatherId = 'day';
-  private renderedStartPointRoute: RouteId | null = null;
+  private menuRouteSection = document.getElementById('menu-route-section')!;
+  private menuStartLabel = document.getElementById('menu-start-label')!;
+  private renderedStartPointKey: string | null = null;
   private helpVisible = false;
 
   constructor(private cb: UiCallbacks) {
@@ -531,10 +531,6 @@ export class SimUI {
     });
 
     // СВ-04 service equipment controls
-    this.srvFreeBtn.addEventListener('click', (e) => {
-      this.cb.onToggleFreeDrive();
-      this.refocusCanvas(e.currentTarget as HTMLElement);
-    });
     this.srvTowerBtn.addEventListener('click', (e) => {
       this.cb.onToggleTower();
       this.refocusCanvas(e.currentTarget as HTMLElement);
@@ -688,9 +684,20 @@ export class SimUI {
 
     const t = TRAM_SPECS[tramId];
     const r = ROUTE_SPECS[routeId];
-    const points = r.startPoints ?? [];
-    if (this.renderedStartPointRoute !== routeId) {
-      this.renderedStartPointRoute = routeId;
+    const isService = Boolean(t.isService);
+    this.menuRouteSection.classList.toggle('hidden', isService);
+    this.menuStartLabel.textContent = isService ? 'Депо выезда' : 'Конечная / точка старта';
+
+    const points = isService
+      ? [
+          { id: 'depot_west', label: 'Депо Западное', kind: 'depot' as const },
+          { id: 'depot_east', label: 'Депо Восточное', kind: 'depot' as const },
+          { id: 'depot_north', label: 'Депо Северное', kind: 'depot' as const },
+        ]
+      : (r.startPoints ?? []);
+    const pickerKey = isService ? '__service__' : routeId;
+    if (this.renderedStartPointKey !== pickerKey) {
+      this.renderedStartPointKey = pickerKey;
       this.menuStartPointEl.innerHTML = '';
       for (const sp of points) {
         const btn = document.createElement('button');
@@ -723,7 +730,7 @@ export class SimUI {
         <span>Длина ${t.lengthM} м</span>
         <span>${t.massTons} т</span>
         <span>${t.isService ? `Бригада до ${t.capacity} чел.` : `До ${t.capacity} пасс.`}</span>
-        <span>${r.stops.length > 0 ? `${r.stops.length} ост.` : r.isSingleTrack ? '1-путная · лес' : 'Общая сеть'}</span>
+        <span>${isService ? 'Без маршрута · вся сеть' : r.stops.length > 0 ? `${r.stops.length} ост.` : 'Общая сеть'}</span>
       </div>
     `;
     this.btnWeather.textContent = WEATHER_PRESETS[weatherId].shortLabel;
@@ -840,7 +847,7 @@ export class SimUI {
     this.mapBounds = { minX, maxX, minZ, maxZ, scale, ox, oz };
   }
 
-  public setMinimapActiveRoute(route: RouteSpec): void {
+  public setMinimapActiveRoute(route: RouteSpec | null): void {
     this.mapRoute = route;
   }
 
@@ -857,9 +864,9 @@ export class SimUI {
     camMode: CameraMode,
     aiXZ: { x: number; z: number }[]
   ): void {
-    this.routeBadge.textContent = route.number;
+    this.routeBadge.textContent = spec.isService ? 'СЛ' : route.number;
     this.tramNameEl.textContent = spec.shortName;
-    this.lapsEl.textContent = `Круг ${state.laps + 1}`;
+    this.lapsEl.textContent = spec.isService ? 'Служба пути' : `Круг ${state.laps + 1}`;
 
     const kmh = Math.round(Math.abs(state.speedMs) * 3.6);
     this.speedEl.textContent = String(kmh);
@@ -898,9 +905,6 @@ export class SimUI {
         ? `Шлиф. ${Math.round(state.metersGround)}м`
         : 'Шлифовка';
 
-      this.srvFreeBtn.classList.toggle('active', state.freeRoam);
-      this.srvFreeBtn.classList.toggle('free-on', state.freeRoam);
-      this.srvFreeBtn.querySelector('span')!.textContent = state.freeRoam ? 'На рельсы' : 'Своб. ход';
       this.srvBeaconsBtn.classList.toggle('active', state.beaconsOn);
       this.srvFloodBtn.classList.toggle('active', state.floodlightOn);
       this.repairsEl.textContent = String(state.repairsCompleted);
@@ -1016,12 +1020,10 @@ export class SimUI {
       this.switchCard.classList.add('hidden');
       this.swBranches.classList.add('hidden');
     }
-    this.sysPanto.classList.toggle('active', state.pantographTarget && state.pantographContact && !state.freeRoam);
-    this.sysPanto.classList.toggle('warn', !state.freeRoam && (!state.pantographTarget || !state.pantographContact));
+    this.sysPanto.classList.toggle('active', state.pantographTarget && state.pantographContact);
+    this.sysPanto.classList.toggle('warn', !state.pantographTarget || !state.pantographContact);
     const isPoleTram = spec.id === 'tk01' || spec.id === 'tk01a' || spec.id === 'tk01_sme' || spec.id === 'ts02';
-    const pantoLabel = state.freeRoam
-      ? 'Сложен'
-      : state.pantographDewired
+    const pantoLabel = state.pantographDewired
         ? 'Сход!'
         : !state.pantographTarget
           ? (isPoleTram ? 'Штанг. ↓' : 'Пант. ↓')
@@ -1092,27 +1094,23 @@ export class SimUI {
       } else if (state.inDepot) {
         this.srvBadge.textContent = 'ДЕПО';
         this.srvTitle.textContent = 'Выезд из депо';
-        this.srvLoc.textContent = `${state.depotName ?? 'Депо'} → №${route.number}`;
+        this.srvLoc.textContent = state.depotName ?? 'Депо';
         this.srvDist.textContent = `${Math.max(0, Math.round(state.distToNextStop))} м`;
-        this.srvPrompt.textContent = 'W — выезд на линию · N — свободный ход по карте';
+        this.srvPrompt.textContent = 'W — выезд на сеть · Y — стрелки';
         this.srvPrompt.className = 'stop-prompt ready';
         this.srvBar.classList.add('hidden');
       } else {
-        this.srvBadge.textContent = state.freeRoam ? 'АВТО' : 'С-04';
-        this.srvTitle.textContent = state.freeRoam ? 'Свободный ход по карте' : 'Линия в норме · Патруль';
-        this.srvLoc.textContent = state.freeRoam
-          ? 'WASD — руль и газ · Space — тормоз'
-          : `Спокойное дежурство · №${route.number}`;
-        this.srvDist.textContent = state.freeRoam ? 'OFF' : 'OK';
-        this.srvPrompt.textContent = state.freeRoam
-          ? 'Нажмите N рядом с путями, чтобы вернуться на рельсы'
-          : 'N — свободный ход · Y — стрелка · Z — шлифовка';
+        this.srvBadge.textContent = 'С-04';
+        this.srvTitle.textContent = 'Служба пути · Патруль';
+        this.srvLoc.textContent = 'Свободное движение по сети';
+        this.srvDist.textContent = 'OK';
+        this.srvPrompt.textContent = 'Y — стрелка · R — реверс · Z — шлифовка';
         this.srvPrompt.className = 'stop-prompt';
         this.srvBar.classList.add('hidden');
       }
       this.srvNext.textContent = state.upcomingIncident
         ? `Далее: ${state.upcomingIncident.location}`
-        : `№${route.number} · ${SURFACE_LABELS[state.headSample.surface]}`;
+        : SURFACE_LABELS[state.headSample.surface];
       this.srvWear.textContent = wearText;
     } else {
       const stop = route.stops[state.nextStopIndex];
@@ -1138,9 +1136,11 @@ export class SimUI {
         this.stopName.textContent = stop.name;
         const sharedTag =
           stop.routeNumbers && stop.routeNumbers.length > 1
-            ? `№${stop.routeNumbers.join(', ')} · `
+            ? `№${stop.routeNumbers.join(', ')}`
             : '';
-        this.stopSub.textContent = `${sharedTag}${stop.subtitle}`;
+        this.stopSub.textContent = sharedTag && stop.subtitle
+          ? `${sharedTag} · ${stop.subtitle}`
+          : sharedTag || stop.subtitle;
         const d = Math.round(state.distToNextStop);
         this.stopDist.textContent = d >= 0 ? `${d} м` : `${Math.abs(d)} м ←`;
         const tol = spec.lengthM > 16 ? 14.5 : 11.0;
@@ -1206,7 +1206,7 @@ export class SimUI {
     this.pauseSummary.innerHTML = spec.isService
       ? `
         <div>Вагон: <strong>${spec.shortName}</strong></div>
-        <div>Маршрут: <strong>№${route.number}</strong></div>
+        <div>Режим: <strong>Без маршрута</strong></div>
         <div>Очки: <strong>${Math.round(state.score)}</strong></div>
         <div>Аварий: <strong>${state.repairsCompleted}</strong></div>
         <div>Шлифовка: <strong>${Math.round(state.metersGround)} м</strong></div>

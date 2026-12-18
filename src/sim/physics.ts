@@ -276,7 +276,6 @@ export class TramPhysics {
       upcomingIncident,
       distToIncident,
       incidentCooldown,
-      freeRoam: false,
       pantographTarget: true,
       pantographPos: 1.0,
       pantographVel: 0,
@@ -428,8 +427,13 @@ export class TramPhysics {
     state.alertCooldown = force ? 0.6 : 1.8;
   }
 
+  /** СВ-04 (служебный вагон) может открывать и закрывать двери на ходу; пассажирские — только у остановки. */
+  private canOpenDoorsOnMove(state: PlayerSimState): boolean {
+    return state.tramId === 'sv04';
+  }
+
   public toggleDoors(state: PlayerSimState): boolean {
-    if (Math.abs(state.speedMs) > 0.55) {
+    if (Math.abs(state.speedMs) > 0.55 && !this.canOpenDoorsOnMove(state)) {
       this.setAlert(state, 'Остановите трамвай, чтобы открыть двери', 'warn', 2.0, true);
       return false;
     }
@@ -460,7 +464,7 @@ export class TramPhysics {
   /** Toggle one individual doorway (0-based index, front to rear) */
   public toggleDoor(state: PlayerSimState, index: number): boolean {
     if (index < 0 || index >= state.doorTargets.length) return false;
-    if (Math.abs(state.speedMs) > 0.55) {
+    if (Math.abs(state.speedMs) > 0.55 && !this.canOpenDoorsOnMove(state)) {
       this.setAlert(state, 'Остановите трамвай, чтобы открыть дверь', 'warn', 2.0, true);
       return false;
     }
@@ -595,11 +599,7 @@ export class TramPhysics {
     // --- Pantograph / current collector spring-damper & contact-wire dynamics ---
     {
       const isTrolleyPole = spec.id === 'tk01' || spec.id === 'tk01a' || spec.id === 'tk01_sme' || spec.id === 'ts02';
-      if (state.freeRoam && state.pantographDewired) {
-        state.pantographDewired = false;
-        state.pantographDewireSide = 0;
-      }
-      const reqUp = state.pantographTarget && !state.freeRoam && !state.pantographDewired;
+      const reqUp = state.pantographTarget && !state.pantographDewired;
       const prevContact = state.pantographContact;
       const prevPos = state.pantographPos;
       // Static pneumatic/spring uplift presses past 1.0 against elastic overhead wire stop
@@ -643,7 +643,6 @@ export class TramPhysics {
         isTrolleyPole &&
         !state.pantographDewired &&
         prevContact &&
-        !state.freeRoam &&
         ((absCurvPole > 0.023 && poleSpdKmh > 33) ||
           (absCurvPole > 0.019 && poleSpdKmh > 30 && state.joltIntensity > 1.15))
       ) {
@@ -664,7 +663,7 @@ export class TramPhysics {
       this.lastWireY = wireYNow;
 
       const absSpd = Math.abs(state.speedMs);
-      if (state.pantographPos > 0.85 && !state.freeRoam) {
+      if (state.pantographPos > 0.85) {
         const aeroFlutter =
           Math.sin(simTime * 13.7 + state.headS * 0.19) *
           Math.min(0.95, absSpd * 0.045) *
@@ -692,7 +691,7 @@ export class TramPhysics {
       }
 
       state.pantographContact =
-        !state.freeRoam && !state.pantographDewired && state.pantographPos >= 0.95 && state.pantographBounceM > -0.052;
+        !state.pantographDewired && state.pantographPos >= 0.95 && state.pantographBounceM > -0.052;
 
       // Latch sounds (first wire touch or roof stow)
       if (!prevContact && state.pantographContact) {
@@ -739,7 +738,7 @@ export class TramPhysics {
       state.towerSpeedCapped = false;
     }
 
-    if (!state.pantographContact && state.grinderOn && !state.freeRoam) {
+    if (!state.pantographContact && state.grinderOn) {
       state.grinderOn = false;
     }
     state.grindingActive =
@@ -783,7 +782,7 @@ export class TramPhysics {
     let effectiveNotch = state.notch;
     if (state.derailCooldown > 0) effectiveNotch = -4;
     if (doorsOpen && effectiveNotch > 0) effectiveNotch = 0;
-    if (!state.pantographContact && !state.freeRoam && effectiveNotch > 0) {
+    if (!state.pantographContact && effectiveNotch > 0) {
       effectiveNotch = 0;
       if (!state.pantographTarget && this.pantoWarnTimer <= 0) {
         this.pantoWarnTimer = 2.6;
@@ -1238,7 +1237,7 @@ export class TramPhysics {
       const stopped = Math.abs(state.speedMs) < 0.45;
       state.conesDeployed = stopped && state.towerProgress > 0.5;
       state.distToIncident = 0;
-      if (!this.track.isOpen && !state.freeRoam) {
+      if (!this.track.isOpen) {
         state.incidentCooldown = Math.max(0, state.incidentCooldown - cdt);
         if (state.incidentCooldown <= 0) {
           const nextInc = this.spawnIncident(route, state.headS, 480, 950);

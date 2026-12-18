@@ -2116,20 +2116,22 @@ function buildServiceCar(
   group.add(railBar);
 
   const doorGroup = new THREE.Group();
-  const doorLow = new THREE.Mesh(new THREE.BoxGeometry(0.05, skirtH - 0.04, doorW - 0.02), yellowMat);
+  const doorLow = new THREE.Mesh(new THREE.BoxGeometry(0.052, skirtH + 0.04, doorW - 0.02), yellowMat);
   doorLow.position.y = floorY + skirtH * 0.5;
   const doorBand = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.14, doorW - 0.02), stripeMat);
   doorBand.position.y = sillY - 0.11;
-  const doorUpL = new THREE.Mesh(new THREE.BoxGeometry(0.05, winH - 0.06, 0.14), charcoalMat);
+  const doorSill = new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.12, doorW - 0.02), charcoalMat);
+  doorSill.position.y = sillY + 0.03;
+  const doorUpL = new THREE.Mesh(new THREE.BoxGeometry(0.052, winH + 0.04, 0.14), charcoalMat);
   doorUpL.position.set(0, sillY + winH * 0.5, -doorW * 0.41);
   const doorUpR = doorUpL.clone();
   doorUpR.position.z = doorW * 0.41;
-  const doorGlass = new THREE.Mesh(new THREE.PlaneGeometry(doorW - 0.3, winH - 0.16), glassMat);
+  const doorGlass = new THREE.Mesh(new THREE.PlaneGeometry(doorW - 0.24, winH - 0.04), glassMat);
   doorGlass.rotation.y = Math.PI * 0.5;
   doorGlass.position.set(0.01, sillY + winH * 0.5, 0);
-  const doorTop = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.1, doorW - 0.02), charcoalMat);
+  const doorTop = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.12, doorW - 0.02), charcoalMat);
   doorTop.position.y = headerY - 0.05;
-  doorGroup.add(doorLow, doorBand, doorUpL, doorUpR, doorGlass, doorTop);
+  doorGroup.add(doorLow, doorBand, doorSill, doorUpL, doorUpR, doorGlass, doorTop);
   doorGroup.position.set(cabHW + 0.015, 0, doorZ);
   group.add(doorGroup);
 
@@ -2309,7 +2311,8 @@ function buildServiceCar(
   leverBase.add(controllerLever);
   group.add(leverBase);
 
-  const cardTex = makeSignTexture(`№${routeNum}`, 'СЛУЖЕБНЫЙ', '#f0cf70', '#1c1a16', '#8f6b1c', 140, 72);
+  const cardTitle = routeNum ? `№${routeNum}` : 'С-04';
+  const cardTex = makeSignTexture(cardTitle, 'СЛУЖЕБНЫЙ', '#f0cf70', '#1c1a16', '#8f6b1c', 140, 72);
   routeTextures.push(cardTex);
   const card = new THREE.Mesh(
     new THREE.PlaneGeometry(0.3, 0.15),

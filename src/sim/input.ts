@@ -22,7 +22,6 @@ export interface InputCallbacks {
   onToggleGrinder: () => void;
   onToggleBeacons: () => void;
   onToggleFloodlight: () => void;
-  onToggleFreeDrive: () => void;
   onToggleSwitch: () => void;
 }
 
@@ -64,8 +63,6 @@ const KEY_FALLBACK_TO_CODE: Record<string, string> = {
   р: 'KeyH',
   i: 'KeyI',
   ш: 'KeyI',
-  n: 'KeyN',
-  т: 'KeyN',
   f1: 'F1',
   t: 'KeyT',
   е: 'KeyT',
@@ -130,7 +127,6 @@ export class InputController {
   private repeatDir = 0;
   private active = false;
   private freeCamMode = false;
-  private freeDriveMode = false;
 
   constructor(private canvas: HTMLCanvasElement, private cb: InputCallbacks) {
     window.addEventListener('keydown', this.handleKeyDown, { capture: true, passive: false });
@@ -157,14 +153,8 @@ export class InputController {
     this.repeatTimer = 0;
   }
 
-  public setFreeDriveMode(enabled: boolean): void {
-    this.freeDriveMode = enabled;
-    this.repeatDir = 0;
-    this.repeatTimer = 0;
-  }
-
   public update(dt: number): void {
-    if (!this.active || this.freeCamMode || this.freeDriveMode) return;
+    if (!this.active || this.freeCamMode) return;
     const up = this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp');
     const down = this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown');
     const dir = up && !down ? 1 : down && !up ? -1 : 0;
@@ -310,23 +300,6 @@ export class InputController {
       }
     }
 
-    // While in СВ-04 road-rail free-roam mode, use smooth WASD/Arrows driving instead of discrete notch steps
-    if (this.freeDriveMode) {
-      if (
-        code === 'KeyW' ||
-        code === 'KeyA' ||
-        code === 'KeyS' ||
-        code === 'KeyD' ||
-        code === 'ArrowUp' ||
-        code === 'ArrowDown' ||
-        code === 'ArrowLeft' ||
-        code === 'ArrowRight' ||
-        code === 'Space'
-      ) {
-        return;
-      }
-    }
-
     switch (code) {
       case 'KeyW':
       case 'ArrowUp':
@@ -403,9 +376,6 @@ export class InputController {
         break;
       case 'KeyO':
         this.cb.onToggleFloodlight();
-        break;
-      case 'KeyN':
-        this.cb.onToggleFreeDrive();
         break;
     }
   };
