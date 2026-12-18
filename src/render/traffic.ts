@@ -1,3 +1,5 @@
+import { destinationLabelForTrack, initialDestinationLabel, isLedDestinationTram } from '../sim/destinations';
+import { setTramDestination } from './tramBuilder';
 import * as THREE from 'three';
 import type { RouteId, TrackSample, TramId } from '../types';
 import { MAIN_BRIDGE, ROUTE_ORDER } from '../sim/routes';
@@ -731,7 +733,7 @@ export function createSharedTrafficSystem(
         id = preferredPool[poolCursor++ % preferredPool.length];
       }
       const tSpec = TRAM_SPECS[id];
-      const rig = buildTram(tSpec, tex, route.number, route.shortName.slice(0, 14), false);
+      const rig = buildTram(tSpec, tex, route.number, initialDestinationLabel(tSpec.id, route.id, route.shortName.slice(0, 14)), false);
       root.add(rig.root);
       const frac = route.isSingleTrack
         ? 0.28
@@ -1008,6 +1010,10 @@ export function createSharedTrafficSystem(
       ai.speed = THREE.MathUtils.lerp(ai.speed, targetSpd, Math.min(1, cdt * accelRate));
       if (targetSpd === 0 && ai.speed < 0.08) ai.speed = 0;
       ai.s = ai.track.wrapS(ai.s + ai.speed * cdt);
+      if (isLedDestinationTram(ai.tramId)) {
+        const dest = destinationLabelForTrack(bundles, ai.track, ai.s, ai.routeId);
+        if (dest) setTramDestination(ai.rig, dest);
+      }
 
       const doorTarget = wantDoorsOpen && ai.speed < 0.15 ? 1 : 0;
       if (ai.doorProgress < doorTarget) {
@@ -1152,7 +1158,7 @@ export function createSharedTrafficSystem(
       const isSameTrack = b.oncomingTrack === null;
       const id = preferredPool[poolCursor++ % preferredPool.length];
       const tSpec = TRAM_SPECS[id];
-      const rig = buildTram(tSpec, tex, route.number, route.shortName.slice(0, 14), false);
+      const rig = buildTram(tSpec, tex, route.number, initialDestinationLabel(tSpec.id, route.id, route.shortName.slice(0, 14)), false);
       root.add(rig.root);
       let startS = tramTrack.wrapS(0.28 * tramTrack.totalLength);
       for (let attempt = 0; attempt < 24; attempt++) {

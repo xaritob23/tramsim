@@ -681,13 +681,15 @@ function buildCatenary(
     const smp = track.sample(pS);
     const isBridge = smp.surface === 'bridge' || smp.surface === 'canal_bridge';
     const rawOffset = typeof poleOffsetRight === 'function' ? poleOffsetRight(smp) : poleOffsetRight;
-    const effOffset = smp.surface === 'viaduct' ? 7.35 : rawOffset;
+    // North arch & south cable spans (z = ±780) get the same deck-edge masts as the viaducts
+    const isSecondarySpan = isBridge && Math.abs(Math.abs(smp.basePos.z) - 780) < 40;
+    const effOffset = smp.surface === 'viaduct' || isSecondarySpan ? 7.35 : rawOffset;
     const px = smp.basePos.x + smp.right.x * effOffset;
     const pz = smp.basePos.z + smp.right.z * effOffset;
     if (skipPolesPredicate && skipPolesPredicate(smp, px, pz)) continue;
     const py = smp.basePos.y;
 
-    if (!isBridge) {
+    if (!isBridge || isSecondarySpan) {
       const wk = zoneWearFactor(smp);
       const towardTrack = effOffset >= 0 ? -1 : 1; // -1 when pole sits on +X (right), +1 when on -X (left)
       const outDir = -towardTrack;
@@ -1756,6 +1758,46 @@ function buildOuterLandmarks(
   void tex;
 }
 
+/**
+ * Trapezoidal earth embankment strip along Z: flat-ish top follows heightAt(z), side slopes
+ * run down to bottomY. Used under rising bridge approaches so the track is never floating.
+ */
+function buildEarthRamp(
+  cx: number,
+  zA: number,
+  zB: number,
+  heightAt: (z: number) => number,
+  halfTop: number,
+  slope: number,
+  bottomY: number,
+  mat: THREE.Material
+): THREE.Mesh {
+  const n = Math.max(2, Math.ceil(Math.abs(zB - zA) / 1.0));
+  const pos: number[] = [];
+  const idx: number[] = [];
+  for (let i = 0; i <= n; i++) {
+    const z = THREE.MathUtils.lerp(zA, zB, i / n);
+    const top = heightAt(z);
+    const half = halfTop + Math.max(0, top - bottomY) * slope;
+    // 0: left bottom, 1: left top, 2: right top, 3: right bottom
+    pos.push(cx - half, bottomY, z, cx - halfTop, top, z, cx + halfTop, top, z, cx + half, bottomY, z);
+  }
+  for (let i = 0; i < n; i++) {
+    for (let k = 0; k < 3; k++) {
+      const a = i * 4 + k;
+      const b = (i + 1) * 4 + k;
+      idx.push(a, b, a + 1, a + 1, b, b + 1);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
 /** Low rusted iron plate-girder canal bridge for Route 36 */
 function buildCanalBridge(
   root: THREE.Group,
@@ -1777,24 +1819,37 @@ function buildCanalBridge(
     roughness: 0.84,
   });
 
+  // Each deck block is tilted to the local grade of the hump (chord of its own span), never laid flat
   const segs = 12;
   for (let i = 0; i < segs; i++) {
     const z0 = THREE.MathUtils.lerp(centerZ - bridgeHalfLen, centerZ + bridgeHalfLen, i / segs);
     const z1 = THREE.MathUtils.lerp(centerZ - bridgeHalfLen, centerZ + bridgeHalfLen, (i + 1) / segs);
     const zm = (z0 + z1) * 0.5;
     const ym = getCanalElevation(zm);
+    const grade = -Math.atan2(getCanalElevation(z1) - getCanalElevation(z0), z1 - z0);
     const slab = new THREE.Mesh(new THREE.BoxGeometry(deckW, 0.6, z1 - z0 + 0.15), deckMat);
     slab.position.set(cx, ym - 0.365, zm);
+    slab.rotation.x = grade;
     slab.receiveShadow = true;
     root.add(slab);
 
-    // Heavy riveted side plate girders
+    // Heavy riveted side plate girders (tilted with the same grade)
     for (const sx of [-1, 1] as const) {
       const girder = new THREE.Mesh(new THREE.BoxGeometry(0.65, 2.2, z1 - z0 + 0.1), rustMat);
       girder.position.set(cx + sx * (deckW * 0.5), ym + 0.65, zm);
+      girder.rotation.x = grade;
       girder.castShadow = true;
       root.add(girder);
     }
+  }
+
+  // Earth embankment under both approach ramps: the rising track sits on fill, not on a floating wall
+  const emb = new THREE.MeshStandardMaterial({ color: '#5e5136', roughness: 0.97 });
+  for (const [za, zb] of [
+    [centerZ - CANAL_BRIDGE.rampStartZ, centerZ - bridgeHalfLen],
+    [centerZ + bridgeHalfLen, centerZ + CANAL_BRIDGE.rampStartZ],
+  ] as const) {
+    root.add(buildEarthRamp(centerX, za, zb, (z) => getCanalElevation(z) - 0.12, 4.6, 1.5, -0.9, emb));
   }
 
   // Masonry abutments — top strictly BELOW sloping ramp asphalt at its outer edge!

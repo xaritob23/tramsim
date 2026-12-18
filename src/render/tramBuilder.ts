@@ -209,7 +209,26 @@ export interface TramRig {
   wheelAngle: number;
   beaconPhase: number;
   routeTextures: THREE.Texture[];
+  /** Current destination text shown on LED boards (updated at runtime) */
+  destLabel?: string;
   dispose: () => void;
+}
+
+/** Swaps the texture of every live destination board (mesh.userData.destRender) to show `label` */
+export function setTramDestination(rig: TramRig, label: string): void {
+  if (rig.destLabel === label) return;
+  rig.destLabel = label;
+  rig.root.traverse((obj) => {
+    const render = obj.userData?.destRender as ((text: string) => THREE.CanvasTexture) | undefined;
+    if (!render || !(obj as THREE.Mesh).isMesh) return;
+    const mat = (obj as THREE.Mesh).material as THREE.MeshBasicMaterial;
+    const tex = render(label);
+    rig.routeTextures.push(tex);
+    const old = mat.map;
+    mat.map = tex;
+    mat.needsUpdate = true;
+    old?.dispose();
+  });
 }
 
 const _mat4 = new THREE.Matrix4();
@@ -3230,6 +3249,7 @@ export function buildTram(
     wheelAngle: 0,
     beaconPhase: 0,
     routeTextures,
+    destLabel: routeLabel,
     dispose: () => {
       for (const c of cars) c.lightRig?.dispose();
       for (const t of routeTextures) t.dispose();
