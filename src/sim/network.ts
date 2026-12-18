@@ -11,6 +11,7 @@ import {
   TEMPLE_MOUNTAIN,
   getMainBridgeElevation,
   getTempleElevation,
+  getTempleOverpassHeight,
 } from './routes';
 import { TrackSpline, WIRE_BASE_HEIGHT, concatClosedEdges, reverseTrackSpline } from './track';
 
@@ -988,7 +989,7 @@ export function buildSharedTramNetwork(): TramNetwork {
       from: 'T_FORK_S',
       to: 'NW_N_in',
       label: 'Северный мост',
-      curve: exitPath,
+      curve: new ElevatedCurve(exitPath, (x, z) => getTempleOverpassHeight(z)),
       isSingleTrack: true,
       isTempleApproach: true,
       turnSide: 0,

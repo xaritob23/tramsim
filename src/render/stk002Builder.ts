@@ -962,6 +962,11 @@ export function buildStk002(
     const bY = (L4.y + L5.y) * 0.5;
     const bZ = (L4.zf + L5.zf) * 0.5;
     board.position.set(0, bY, dir * (bZ + 0.015));
+    board.userData.noMerge = true;
+    if (isFront) {
+      board.userData.destRender = (label: string) =>
+        makeSignTexture(`№${routeNum}`, label.slice(0, 22), '#0b1014', '#ffb830', '#283842', 512, 112);
+    }
     if (isFront) {
       board.rotation.y = Math.PI;
       board.rotation.x = -browRake;

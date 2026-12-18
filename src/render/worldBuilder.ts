@@ -12,6 +12,7 @@ import {
   NO_SIGNAL_ZONES,
   ROUTE_ORDER,
   ROUTE_SPECS,
+  TEMPLE_OVERPASS,
   VILLAGE_CENTER,
   WORLD_LANDMARKS,
 } from '../sim/routes';
@@ -681,13 +682,15 @@ function buildCatenary(
     const smp = track.sample(pS);
     const isBridge = smp.surface === 'bridge' || smp.surface === 'canal_bridge';
     const rawOffset = typeof poleOffsetRight === 'function' ? poleOffsetRight(smp) : poleOffsetRight;
-    const effOffset = smp.surface === 'viaduct' ? 7.35 : rawOffset;
+    // North arch & south cable spans (z = ±780) get the same deck-edge masts as the viaducts
+    const isSecondarySpan = isBridge && Math.abs(Math.abs(smp.basePos.z) - 780) < 40;
+    const effOffset = smp.surface === 'viaduct' || isSecondarySpan ? 7.35 : rawOffset;
     const px = smp.basePos.x + smp.right.x * effOffset;
     const pz = smp.basePos.z + smp.right.z * effOffset;
     if (skipPolesPredicate && skipPolesPredicate(smp, px, pz)) continue;
     const py = smp.basePos.y;
 
-    if (!isBridge) {
+    if (!isBridge || isSecondarySpan) {
       const wk = zoneWearFactor(smp);
       const towardTrack = effOffset >= 0 ? -1 : 1; // -1 when pole sits on +X (right), +1 when on -X (left)
       const outDir = -towardTrack;
@@ -1756,7 +1759,159 @@ function buildOuterLandmarks(
   void tex;
 }
 
+/**
+ * Trapezoidal earth embankment strip along Z: flat-ish top follows heightAt(z), side slopes
+ * run down to bottomY. Used under rising bridge approaches so the track is never floating.
+ */
+function buildEarthRamp(
+  cx: number,
+  zA: number,
+  zB: number,
+  heightAt: (z: number) => number,
+  halfTop: number,
+  slope: number,
+  bottomY: number,
+  mat: THREE.Material
+): THREE.Mesh {
+  const n = Math.max(2, Math.ceil(Math.abs(zB - zA) / 1.0));
+  const pos: number[] = [];
+  const idx: number[] = [];
+  for (let i = 0; i <= n; i++) {
+    const z = THREE.MathUtils.lerp(zA, zB, i / n);
+    const top = heightAt(z);
+    const half = halfTop + Math.max(0, top - bottomY) * slope;
+    // 0: left bottom, 1: left top, 2: right top, 3: right bottom
+    pos.push(cx - half, bottomY, z, cx - halfTop, top, z, cx + halfTop, top, z, cx + half, bottomY, z);
+  }
+  for (let i = 0; i < n; i++) {
+    for (let k = 0; k < 3; k++) {
+      const a = i * 4 + k;
+      const b = (i + 1) * 4 + k;
+      idx.push(a, b, a + 1, a + 1, b, b + 1);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
 /** Low rusted iron plate-girder canal bridge for Route 36 */
+/**
+ * Temple overpass structures for the Route 14 return line (t_temple_exit) over the cor_nw bend:
+ * a concrete box deck under the rails, pier columns on the ramps and at the deck ends (never inside the
+ * cor_nw roadway), and steel contact-wire masts on the deck edge at every pole anchor.
+ */
+function buildTempleOverpass(root: THREE.Group, track: TrackSpline): void {
+  const DECK_TOP = -0.3;
+  const DECK_BOT = -1.05;
+  const DECK_HW = 2.0;
+  const MAST_LAT = -1.5;
+  const concreteMat = new THREE.MeshStandardMaterial({ color: '#8d8a84', roughness: 0.9, metalness: 0.02, side: THREE.DoubleSide });
+  const ironMat = new THREE.MeshStandardMaterial({ color: '#3e4246', roughness: 0.55, metalness: 0.6 });
+
+  const onDeck = (s: TrackSample): boolean => s.surface === 'bridge' && s.zone === 'bridge';
+  const at = (s: TrackSample, lat: number, dy: number): number[] => [
+    s.basePos.x + s.right.x * lat,
+    s.basePos.y + dy,
+    s.basePos.z + s.right.z * lat,
+  ];
+
+  // 1. Deck slab: top, underside and both edge walls as one continuous ribbon
+  const pos: number[] = [];
+  const quad = (a: number[], b: number[], c: number[], d: number[]): void => {
+    pos.push(...a, ...b, ...c, ...a, ...c, ...d);
+  };
+  const smps = track.samples;
+  for (let i = 0; i < smps.length - 1; i++) {
+    const a = smps[i];
+    const b = smps[i + 1];
+    if (!onDeck(a) || !onDeck(b)) continue;
+    quad(at(a, -DECK_HW, DECK_TOP), at(a, DECK_HW, DECK_TOP), at(b, DECK_HW, DECK_TOP), at(b, -DECK_HW, DECK_TOP));
+    quad(at(a, -DECK_HW, DECK_BOT), at(b, -DECK_HW, DECK_BOT), at(b, DECK_HW, DECK_BOT), at(a, DECK_HW, DECK_BOT));
+    quad(at(a, -DECK_HW, DECK_TOP), at(b, -DECK_HW, DECK_TOP), at(b, -DECK_HW, DECK_BOT), at(a, -DECK_HW, DECK_BOT));
+    quad(at(a, DECK_HW, DECK_TOP), at(a, DECK_HW, DECK_BOT), at(b, DECK_HW, DECK_BOT), at(b, DECK_HW, DECK_TOP));
+  }
+  if (pos.length > 0) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.computeVertexNormals();
+    const deck = new THREE.Mesh(geo, concreteMat);
+    deck.name = 'temple_overpass_deck';
+    deck.castShadow = true;
+    deck.receiveShadow = true;
+    root.add(deck);
+  }
+
+  // 2. Pier columns: ~14 m apart on the ramps, plus one at each deck end; none inside the flat span over cor_nw
+  const pierW = 0.9;
+  const pierStride = Math.max(1, Math.round(14 / Math.max(0.5, track.step)));
+  const pierGeo = new THREE.BoxGeometry(pierW, 1, pierW);
+  const addPier = (s: TrackSample, lat: number): void => {
+    const top = s.basePos.y + DECK_BOT + 0.05;
+    if (top < 0.6) return;
+    const p = at(s, lat, 0);
+    const m = new THREE.Mesh(pierGeo, concreteMat);
+    m.scale.set(1, top, 1);
+    m.position.set(p[0], top * 0.5, p[2]);
+    m.name = 'temple_overpass_pier';
+    m.castShadow = true;
+    m.receiveShadow = true;
+    root.add(m);
+  };
+  const inFlatSpan = (s: TrackSample): boolean => s.basePos.z > TEMPLE_OVERPASS.zDeckStart && s.basePos.z < TEMPLE_OVERPASS.zDeckEnd;
+  for (let i = 0; i < smps.length; i += pierStride) {
+    const s = smps[i];
+    if (!onDeck(s) || inFlatSpan(s)) continue;
+    addPier(s, -1.6);
+  }
+  // Deck ends (the flat span's pier pair sits at the western deck edge, clear of the cor_nw rails)
+  for (const z of [TEMPLE_OVERPASS.zDeckEnd, TEMPLE_OVERPASS.zDeckStart]) {
+    let best: TrackSample | null = null;
+    for (const s of smps) {
+      if (!onDeck(s)) continue;
+      if (!best || Math.abs(s.basePos.z - z) < Math.abs(best.basePos.z - z)) best = s;
+    }
+    if (best) addPier(best, -1.6);
+  }
+
+  // 3. Contact-wire masts on the deck edge at every pole anchor, with a cantilever out to the wire
+  const mastGeo = new THREE.CylinderGeometry(0.11, 0.15, 1, 8);
+  const armGeo = new THREE.BoxGeometry(1, 0.14, 0.14);
+  for (const ps of track.poleAnchorSs) {
+    const s = track.sample(ps);
+    if (!onDeck(s)) continue;
+    const mastBase = s.basePos.y + DECK_TOP;
+    const mastTop = s.wireY + 0.25;
+    const mp = at(s, MAST_LAT, 0);
+    const mast = new THREE.Mesh(mastGeo, ironMat);
+    mast.scale.set(1, mastTop - mastBase, 1);
+    mast.position.set(mp[0], (mastTop + mastBase) * 0.5, mp[2]);
+    mast.name = 'temple_overpass_mast';
+    mast.castShadow = true;
+    root.add(mast);
+
+    const from = new THREE.Vector3(mp[0], s.wireY + 0.12, mp[2]);
+    const to = new THREE.Vector3(
+      s.basePos.x + s.right.x * s.wireDx,
+      s.wireY,
+      s.basePos.z + s.right.z * s.wireDx
+    );
+    const dir = to.clone().sub(from);
+    const len = dir.length();
+    const arm = new THREE.Mesh(armGeo, ironMat);
+    arm.scale.set(len, 1, 1);
+    arm.position.copy(from).add(to).multiplyScalar(0.5);
+    arm.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), dir.normalize());
+    arm.name = 'temple_overpass_arm';
+    arm.castShadow = true;
+    root.add(arm);
+  }
+}
+
 function buildCanalBridge(
   root: THREE.Group,
   tex: TextureLibrary,
@@ -1777,24 +1932,37 @@ function buildCanalBridge(
     roughness: 0.84,
   });
 
+  // Each deck block is tilted to the local grade of the hump (chord of its own span), never laid flat
   const segs = 12;
   for (let i = 0; i < segs; i++) {
     const z0 = THREE.MathUtils.lerp(centerZ - bridgeHalfLen, centerZ + bridgeHalfLen, i / segs);
     const z1 = THREE.MathUtils.lerp(centerZ - bridgeHalfLen, centerZ + bridgeHalfLen, (i + 1) / segs);
     const zm = (z0 + z1) * 0.5;
     const ym = getCanalElevation(zm);
+    const grade = -Math.atan2(getCanalElevation(z1) - getCanalElevation(z0), z1 - z0);
     const slab = new THREE.Mesh(new THREE.BoxGeometry(deckW, 0.6, z1 - z0 + 0.15), deckMat);
     slab.position.set(cx, ym - 0.365, zm);
+    slab.rotation.x = grade;
     slab.receiveShadow = true;
     root.add(slab);
 
-    // Heavy riveted side plate girders
+    // Heavy riveted side plate girders (tilted with the same grade)
     for (const sx of [-1, 1] as const) {
       const girder = new THREE.Mesh(new THREE.BoxGeometry(0.65, 2.2, z1 - z0 + 0.1), rustMat);
       girder.position.set(cx + sx * (deckW * 0.5), ym + 0.65, zm);
+      girder.rotation.x = grade;
       girder.castShadow = true;
       root.add(girder);
     }
+  }
+
+  // Earth embankment under both approach ramps: the rising track sits on fill, not on a floating wall
+  const emb = new THREE.MeshStandardMaterial({ color: '#5e5136', roughness: 0.97 });
+  for (const [za, zb] of [
+    [centerZ - CANAL_BRIDGE.rampStartZ, centerZ - bridgeHalfLen],
+    [centerZ + bridgeHalfLen, centerZ + CANAL_BRIDGE.rampStartZ],
+  ] as const) {
+    root.add(buildEarthRamp(centerX, za, zb, (z) => getCanalElevation(z) - 0.12, 4.6, 1.5, -0.9, emb));
   }
 
   // Masonry abutments — top strictly BELOW sloping ramp asphalt at its outer edge!
@@ -4777,7 +4945,7 @@ export async function buildSharedWorldAsync(
           6.0,
           2,
           false,
-          (s) => s.basePos.z < -955,
+          (s) => s.basePos.z < -955 || (item.id === 't_temple_exit' && s.surface === 'bridge'),
           false,
           isOpen
         );
@@ -4815,6 +4983,7 @@ export async function buildSharedWorldAsync(
         }
         buildAgedRails(root, appTrack, tex, rng, 1, true);
         buildCatenary(root, appTrack, tex, rng, 0, lampBulbMat, false, () => true, false, true);
+        if (item.id === 't_temple_exit') buildTempleOverpass(root, appTrack);
         continue;
       }
       const turnoutNoMsg = item.id === 't_NW_N_to_NW_E';

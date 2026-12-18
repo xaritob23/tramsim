@@ -1486,21 +1486,6 @@ export class SimUI {
       }
     }
 
-    // Stops (dimmed on СВ-04 so emergency dispatch markers pop)
-    const isService = Boolean(state.activeIncident);
-    const activeRd = this.mapRoutesData.find((r) => r.id === activeId);
-    if (this.mapRoute && activeRd && !state.activeConnectorId) {
-      for (let i = 0; i < activeRd.stops.length; i++) {
-        const st = activeRd.stops[i];
-        const [sx, sy] = this.toMap(st.x, st.z);
-        const isNext = !isService && i === state.nextStopIndex;
-        ctx.fillStyle = isNext ? '#57c778' : isService ? 'rgba(239,229,204,0.32)' : '#efe5cc';
-        ctx.beginPath();
-        ctx.arc(sx, sy, isNext ? 4.2 : 2.1, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-
     // СВ-04 emergency dispatch diamond markers
     const drawDiamond = (s: number, color: string, r: number) => {
       const smp = track.sample(s);

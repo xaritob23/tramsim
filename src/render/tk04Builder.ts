@@ -503,6 +503,8 @@ export function buildTk04(
   const sideLed = new THREE.Mesh(new THREE.PlaneGeometry(0.96, 0.18), sideLedMat);
   sideLed.rotation.y = Math.PI * 0.5;
   sideLed.position.set(1.198, 2.48, -3.90);
+  sideLed.userData.noMerge = true;
+  sideLed.userData.destRender = (label: string) => makeLedDisplayTexture(routeNum, label, 384, 72, false);
   group.add(sideLed);
 
   // Side amber repeater turn-signal lamps & dynamic fleet numbers on both flanks
@@ -906,6 +908,11 @@ export function buildTk04(
     );
     ledPlane.position.set(0, ledY, ledZ + dir * 0.012);
     if (isFront) ledPlane.rotation.y = Math.PI;
+    // Front LED destination board follows the next terminus (rear keeps route number only)
+    ledPlane.userData.noMerge = true;
+    if (isFront) {
+      ledPlane.userData.destRender = (label: string) => makeLedDisplayTexture(routeNum, label, 512, 112, false);
+    }
     mg.add(ledPlane);
 
     // Upper corner roof marker lights (white front, red rear)

@@ -1,3 +1,5 @@
+import { destinationLabelForTrack, initialDestinationLabel, isLedDestinationTram } from './sim/destinations';
+import { setTramDestination } from './render/tramBuilder';
 import './styles.css';
 import * as THREE from 'three';
 import type {
@@ -591,7 +593,7 @@ class KarnapurTramSim {
       spec,
       this.tex,
       spec.isService ? '' : route.number,
-      spec.isService ? 'СЛУЖЕБНЫЙ' : routeLabel,
+      spec.isService ? 'СЛУЖЕБНЫЙ' : initialDestinationLabel(spec.id, route.id, routeLabel),
       true,
       custom
     );
@@ -801,7 +803,7 @@ class KarnapurTramSim {
       spec,
       this.tex,
       spec.isService ? '' : route.number,
-      spec.isService ? 'СЛУЖЕБНЫЙ' : routeLabel,
+      spec.isService ? 'СЛУЖЕБНЫЙ' : initialDestinationLabel(spec.id, route.id, routeLabel),
       true,
       custom
     );
@@ -2201,8 +2203,6 @@ class KarnapurTramSim {
             const bp = this.playerRig.bogies[0].group.position.clone();
             bp.y += 0.14;
             this.sparks.burst(bp, false, 14);
-          } else if (ev.type === 'boarding_done') {
-            this.audio.playBell();
           } else if (ev.type === 'grinder_spark' && this.playerRig) {
             const pL = getTramServiceSparkPoint(this.playerRig, 'grinder_l', this._vA);
             this.sparks.burst(pL, false, 9);
@@ -2232,6 +2232,11 @@ class KarnapurTramSim {
       }
 
       // Pose player tram
+      if (this.playerRig && this.state && this.network && isLedDestinationTram(this.playerRig.spec.id)) {
+        // LED destination board: next terminus ahead, flips once the tram reaches a terminus
+        const dest = destinationLabelForTrack(this.network.bundles, this.mainTrack, this.state.headS, this.selectedRoute);
+        if (dest) setTramDestination(this.playerRig, dest);
+      }
       if (this.playerRig) {
         updateTramPose(
           this.playerRig,
