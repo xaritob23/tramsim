@@ -968,8 +968,9 @@ export function buildStk002(
         makeSignTexture(`№${routeNum}`, label.slice(0, 22), '#0b1014', '#ffb830', '#283842', 512, 112);
     }
     if (isFront) {
+      // Flipped to face outward (-z); the tilt must follow the flip, otherwise the board leans down
       board.rotation.y = Math.PI;
-      board.rotation.x = -browRake;
+      board.rotation.x = browRake;
     } else {
       board.rotation.x = -browRake;
     }

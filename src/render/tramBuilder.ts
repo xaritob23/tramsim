@@ -1358,12 +1358,12 @@ function buildCarBody(
       hdr.position.set(0, headerY + (fasciaH + 0.1) * 0.5, apronZ);
       group.add(hdr);
 
-      // Heavy metal sun visor on front of AO-88 & vintage eyebrow
-      if (isFront) {
-        const visorD = style === 'ao88' ? 0.34 : 0.18;
+      // Vintage eyebrow visor (AO-88 has no front visor)
+      if (isFront && style !== 'ao88') {
+        const visorD = 0.18;
         const visor = new THREE.Mesh(
           new THREE.BoxGeometry(apronW + 0.08, 0.05, visorD),
-          style === 'ao88' ? rustTrimMat : upperMat
+          upperMat
         );
         visor.position.set(0, headerY + 0.02, apronZ - visorD * 0.45);
         visor.rotation.x = 0.28;
@@ -1556,12 +1556,12 @@ function buildCarBody(
           emissiveIntensity: 0.45,
         })
       );
-      gauge.position.set(0, sillY + 0.04, dashZ + 0.12);
+      gauge.position.set(0, sillY + 0.13, dashZ + 0.12);
       gauge.rotation.x = -0.68;
       group.add(gauge);
 
       const needlePivot = new THREE.Group();
-      needlePivot.position.set(0, sillY + 0.02, dashZ + 0.13);
+      needlePivot.position.set(0, sillY + 0.13, dashZ + 0.13);
       needlePivot.rotation.x = -0.68;
       const needle = new THREE.Mesh(
         new THREE.BoxGeometry(0.012, 0.11, 0.008),
@@ -2302,12 +2302,12 @@ function buildServiceCar(
     new THREE.PlaneGeometry(0.38, 0.19),
     new THREE.MeshStandardMaterial({ map: gaugeTex, emissiveMap: gaugeTex, emissive: '#ffbe45', emissiveIntensity: 0.48 })
   );
-  gauge.position.set(0, sillY + 0.04, dashZ + 0.12);
+  gauge.position.set(0, sillY + 0.13, dashZ + 0.12);
   gauge.rotation.x = -0.68;
   group.add(gauge);
 
   const speedNeedle = new THREE.Group();
-  speedNeedle.position.set(0, sillY + 0.02, dashZ + 0.13);
+  speedNeedle.position.set(0, sillY + 0.13, dashZ + 0.13);
   speedNeedle.rotation.x = -0.68;
   const needle = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.11, 0.008), new THREE.MeshBasicMaterial({ color: '#ff3b24' }));
   needle.position.y = 0.04;

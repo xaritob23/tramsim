@@ -626,14 +626,6 @@ export function populateStkSalon(
   sideDivGlass.position.set(0.3, floorY + 0.78 + (partH - 0.82) * 0.5, partZ - sideDivLen * 0.5);
   group.add(lowerPart, upperGlass, sideDivLow, sideDivGlass);
 
-  // Glowing overhead LCD passenger route-info screen
-  const infoScreen = new THREE.Mesh(
-    new THREE.BoxGeometry(0.92, 0.24, 0.045),
-    new THREE.MeshStandardMaterial({ color: '#102130', emissive: '#3da8e0', emissiveIntensity: 0.55 })
-  );
-  infoScreen.position.set(0, ceilY - 0.26, zStart + 1.8);
-  group.add(infoScreen);
-
   // Ergonomic modern upholstered seats (deep slate-blue + coral priority seats!)
   const blueFabric = new THREE.MeshStandardMaterial({ color: '#2b4764', roughness: 0.78 });
   const coralFabric = new THREE.MeshStandardMaterial({ color: '#c94c2c', roughness: 0.72 });
