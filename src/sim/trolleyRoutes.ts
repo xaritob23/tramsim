@@ -53,3 +53,38 @@ export function buildTrolleyTrack(
 export const TROLLEY_TRACKS: Record<'tb24', () => TrackSpline> = {
   tb24: () => buildTrolleyTrack(TB24_POINTS),
 };
+
+export interface TrolleyStopDef {
+  id: string;
+  name: string;
+  /** World position of the stop on the road (x, z) */
+  x: number;
+  z: number;
+  busyness: number;
+}
+
+/** Route 24 stops, in driving order from the S2 hub along the eastbound lane */
+export const TB24_STOPS: TrolleyStopDef[] = [
+  { id: 'tb24_s2', name: 'Развилка «Шоссе М-4»', x: 900, z: 1302.9, busyness: 5 },
+  { id: 'tb24_m4_mid', name: 'Трасса М-4 · Восток', x: 1620, z: 1302.9, busyness: 4 },
+  { id: 'tb24_m4_east', name: 'Трасса М-4 · Луговое', x: 2420, z: 1302.9, busyness: 6 },
+  { id: 'tb24_airport', name: 'Аэропорт', x: 2880, z: 1302.9, busyness: 9 },
+  { id: 'tb24_airport_back', name: 'Аэропорт · обратно', x: 2880, z: 1317.1, busyness: 7 },
+  { id: 'tb24_m4_back', name: 'Трасса М-4 · Запад', x: 1620, z: 1317.1, busyness: 4 },
+];
+
+/** Arc length (m) of the track sample nearest to (x, z) */
+export function nearestS(track: TrackSpline, x: number, z: number): { s: number; dist: number } {
+  let best = 0;
+  let bestD2 = Infinity;
+  for (const smp of track.samples) {
+    const dx = smp.basePos.x - x;
+    const dz = smp.basePos.z - z;
+    const d2 = dx * dx + dz * dz;
+    if (d2 < bestD2) {
+      bestD2 = d2;
+      best = smp.s;
+    }
+  }
+  return { s: best, dist: Math.sqrt(bestD2) };
+}
