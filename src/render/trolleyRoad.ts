@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { TrackSpline } from '../sim/track';
-import { tb7DownLaneLine, TB7_ROAD_CENTRE, TB7_LANE_HALF } from '../sim/trolleyRoutes';
+import { tb7DownLaneLine, TB7_ROAD_CENTRE, TB7_LANE_HALF, TB7_TURN_CENTRE, TB7_PLATFORM_RADIUS } from '../sim/trolleyRoutes';
+import { TEMPLE_MOUNTAIN } from '../sim/routes';
 
 /** The temple road: a strip for each lane. Each lane is TB7_LANE_HALF wide, so the two strips meet exactly. */
 type Pt = [number, number, number];
@@ -70,6 +71,22 @@ export function buildTb7RoadRibbon(
   const mat = new THREE.MeshStandardMaterial({ color: '#7d6a4a', roughness: 0.95, metalness: 0 });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = `tb7_road_c${TB7_ROAD_CENTRE}`;
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
+/**
+ * Paved turnaround platform at the temple summit: a flat asphalt disc around the hairpin, so the trolleybus
+ * turns on asphalt instead of the grass strip. The summit plateau (TEMPLE_MOUNTAIN.peakY) is flat within
+ * plateauR, the platform stays inside it.
+ */
+export function buildTb7TurnPlatform(): THREE.Mesh {
+  const geo = new THREE.CircleGeometry(TB7_PLATFORM_RADIUS, 48);
+  geo.rotateX(-Math.PI / 2);
+  const mat = new THREE.MeshStandardMaterial({ color: '#4a4a4a', roughness: 0.9, metalness: 0 });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(TB7_TURN_CENTRE.x, TEMPLE_MOUNTAIN.peakY + 0.075, TB7_TURN_CENTRE.z);
+  mesh.name = 'tb7_turn_platform';
   mesh.receiveShadow = true;
   return mesh;
 }

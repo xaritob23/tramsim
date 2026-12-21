@@ -182,6 +182,10 @@ function endForward(spline: TrackSpline, atEnd: boolean): { x: number; z: number
 
 /** Summit turnaround: radius of the wide U (m) and the length over which the uphill lane spreads out (m) */
 export const TB7_TURN_RADIUS = 12;
+/** Centre of the summit turnaround (the hairpin arc is TB7_TURN_RADIUS around it) */
+export const TB7_TURN_CENTRE = { x: -1219.5, z: -1968 } as const;
+/** Paved turnaround platform radius around TB7_TURN_CENTRE (m); keeps 3.5 m from the tram rails of loop_temple */
+export const TB7_PLATFORM_RADIUS = 17;
 const TB7_SPREAD_LEN = 60;
 
 /**

@@ -15,7 +15,7 @@ import {
   TB24_STOPS,
   type TrolleyStopDef,
 } from './sim/trolleyRoutes';
-import { buildTb7RoadRibbon } from './render/trolleyRoad';
+import { buildTb7RoadRibbon, buildTb7TurnPlatform } from './render/trolleyRoad';
 import { createTrolleyDrive } from './sim/trolleyDrive';
 import { buildTrolleyOverhead, trackTrolleyPole } from './render/trolleyOverhead';
 
@@ -57,6 +57,7 @@ async function boot(): Promise<void> {
     ? buildTrolleyTrack(buildTb7Points(network.edgeList), 'route31', tb7SurfaceOf)
     : buildTrolleyTrack(isTb1 ? buildTb1Points(network.edgeList) : TB24_POINTS);
   if (isTb7) scene.add(buildTb7RoadRibbon(network.edgeList, track));
+  if (isTb7) scene.add(buildTb7TurnPlatform());
   const stops = routeStops.map((st) => ({ s: nearestS(track, st.x, st.z).s, dwellSec: 15 }));
   const drive = createTrolleyDrive(track, stops, stops[0].s);
 
