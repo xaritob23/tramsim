@@ -5,6 +5,7 @@ import { createTextureLibrary } from './render/textures';
 import { buildTrolleybus } from './render/trolleyBuilder';
 import { buildTrolleyTrack, nearestS, TB24_POINTS, TB24_STOPS } from './sim/trolleyRoutes';
 import { createTrolleyDrive } from './sim/trolleyDrive';
+import { buildTrolleyOverhead, trackTrolleyPole } from './render/trolleyOverhead';
 
 /** Standalone trolleybus page (route 24): city world + one trolleybus driving the loop. */
 const canvas = document.createElement('canvas');
@@ -39,6 +40,9 @@ async function boot(): Promise<void> {
   const stops = TB24_STOPS.map((st) => ({ s: nearestS(track, st.x, st.z).s, dwellSec: 15 }));
   const drive = createTrolleyDrive(track, stops, stops[0].s);
 
+  const overhead = buildTrolleyOverhead(track);
+  scene.add(overhead.root);
+
   const rig = buildTrolleybus('trp03');
   scene.add(rig.root);
 
@@ -63,6 +67,13 @@ async function boot(): Promise<void> {
     rig.root.rotation.set(0, Math.atan2(-fwd.x, -fwd.z), 0);
     const spin = -(drive.speedMs * dt) / rig.wheelRadius;
     for (const w of rig.wheels) w.rotation.x += spin;
+
+    // Trolley poles follow the contact pair: left pole -> left wire, right pole -> right wire
+    rig.root.updateMatrixWorld(true);
+    rig.collectors.forEach((col, i) => {
+      // Car faces -Z, so a point at local z lies (-z) metres ahead of the car's centre on the track
+      trackTrolleyPole(col, overhead, drive.s - col.pivot.position.z, i === 0 ? -1 : 1);
+    });
 
     camPos.set(pos.x - fwd.x * 15, pos.y + 6.5, pos.z - fwd.z * 15);
     camera.position.lerp(camPos, Math.min(1, dt * 6));

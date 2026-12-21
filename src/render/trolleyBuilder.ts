@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { buildTrolleyPole } from './tramBuilder';
+import type { CollectorRig } from './tramBuilder';
 
 /**
  * Fictional trolleybus fleet for the sim (ТрП / ТНОП families).
@@ -323,6 +324,8 @@ export interface TrolleyRig {
   tailMat: THREE.MeshBasicMaterial;
   /** Trolley pole pivots (left, right), same ТК-01 assembly as the tram */
   poles: THREE.Object3D[];
+  /** Same trolley poles as full rigs (pivot, arm, shoe) for wire tracking */
+  collectors: CollectorRig[];
   dispose: () => void;
 }
 
@@ -464,6 +467,7 @@ export function buildTrolleybus(id: TrolleyModelId): TrolleyRig {
   const root = new THREE.Group();
   const wheels: THREE.Object3D[] = [];
   const poles: THREE.Object3D[] = [];
+  const collectors: CollectorRig[] = [];
 
   const upperMat = std(c.upper, 0.45, 0.12);
   const lowerMat = std(c.lower, 0.5, 0.12);
@@ -619,6 +623,7 @@ export function buildTrolleybus(id: TrolleyModelId): TrolleyRig {
     rig.pivot.position.x = sx * 0.42;
     root.add(rig.pivot);
     poles.push(rig.pivot);
+    collectors.push(rig);
   }
 
   root.traverse((o) => {
@@ -637,6 +642,7 @@ export function buildTrolleybus(id: TrolleyModelId): TrolleyRig {
     headMat,
     tailMat,
     poles,
+    collectors,
     dispose: () => {
       root.traverse((o) => {
         const m = o as THREE.Mesh;
