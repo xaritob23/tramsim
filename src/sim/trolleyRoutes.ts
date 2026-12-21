@@ -88,3 +88,53 @@ export function nearestS(track: TrackSpline, x: number, z: number): { s: number;
   }
   return { s: best, dist: Math.sqrt(bestD2) };
 }
+
+/**
+ * Route 1 (city ring): Ратуша → Западная эспланада → Мост Карна → Вокзальный пр. → кольцо «Северное»
+ * → Северный арочный мост → Северный мост (Запад) → Ратуша. Uses the street edges of the tram network
+ * (they carry cars), driven in the right lane.
+ */
+export const TB1_EDGE_IDS = ['sp_we_west', 'sp_we_bridge', 'sp_we_east', 'cor_ne', 'br_n_ew', 'cor_nw'] as const;
+
+/** Lateral offset of the trolleybus lane from the street centre line (m, to the right of travel) */
+export const TROLLEY_LANE_OFFSET = 3.5;
+
+/**
+ * Control points of route 1, taken from the street edges' own geometry (elevation kept on the bridges).
+ * `edges` are the tram network edges (id + spline).
+ */
+export function buildTb1Points(
+  edges: { id: string; spline: TrackSpline }[]
+): [number, number, number][] {
+  const byId = new Map(edges.map((e) => [e.id, e]));
+  const pts: [number, number, number][] = [];
+  for (const id of TB1_EDGE_IDS) {
+    const e = byId.get(id);
+    if (!e) throw new Error(`tb1: street edge ${id} not found`);
+    const L = e.spline.totalLength;
+    const n = Math.max(2, Math.ceil(L / 20));
+    for (let k = 0; k <= n; k++) {
+      const smp = e.spline.sample((L * k) / n);
+      const rl = Math.hypot(smp.right.x, smp.right.z) || 1;
+      const p: [number, number, number] = [
+        smp.basePos.x + (smp.right.x / rl) * TROLLEY_LANE_OFFSET,
+        smp.basePos.y,
+        smp.basePos.z + (smp.right.z / rl) * TROLLEY_LANE_OFFSET,
+      ];
+      const last = pts[pts.length - 1];
+      if (last && Math.hypot(p[0] - last[0], p[2] - last[2]) < 0.5) continue;
+      pts.push(p);
+    }
+  }
+  return pts;
+}
+
+/** Route 1 stops at the square and bridge hubs, in driving order from Ратуша */
+export const TB1_STOPS: TrolleyStopDef[] = [
+  { id: 'tb1_hall', name: 'Площадь Ратуши', x: -1100, z: 5.5, busyness: 8 },
+  { id: 'tb1_w1', name: 'Мост Карна (Запад)', x: -420, z: 5.5, busyness: 6 },
+  { id: 'tb1_e1', name: 'Мост Карна (Восток)', x: 430, z: 5.5, busyness: 6 },
+  { id: 'tb1_station', name: 'Привокзальная пл.', x: 1100, z: 5.5, busyness: 9 },
+  { id: 'tb1_ne', name: 'Северный мост (Восток)', x: 380, z: -785.5, busyness: 5 },
+  { id: 'tb1_nw', name: 'Северный мост (Запад)', x: -380, z: -785.5, busyness: 5 },
+];

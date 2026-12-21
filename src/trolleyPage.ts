@@ -3,7 +3,15 @@ import { buildSharedTramNetwork } from './sim/network';
 import { buildSharedWorldAsync } from './render/worldBuilder';
 import { createTextureLibrary } from './render/textures';
 import { buildTrolleybus } from './render/trolleyBuilder';
-import { buildTrolleyTrack, nearestS, TB24_POINTS, TB24_STOPS } from './sim/trolleyRoutes';
+import {
+  buildTb1Points,
+  buildTrolleyTrack,
+  nearestS,
+  TB1_STOPS,
+  TB24_POINTS,
+  TB24_STOPS,
+  type TrolleyStopDef,
+} from './sim/trolleyRoutes';
 import { createTrolleyDrive } from './sim/trolleyDrive';
 import { buildTrolleyOverhead, trackTrolleyPole } from './render/trolleyOverhead';
 
@@ -36,8 +44,11 @@ async function boot(): Promise<void> {
   const world = await buildSharedWorldAsync(network.bundles, tex, undefined, [], network);
   scene.add(world.root);
 
-  const track = buildTrolleyTrack(TB24_POINTS);
-  const stops = TB24_STOPS.map((st) => ({ s: nearestS(track, st.x, st.z).s, dwellSec: 15 }));
+  // ?route=tb1 shows the city ring, default is route 24 (airport)
+  const isTb1 = new URLSearchParams(window.location.search).get('route') === 'tb1';
+  const routeStops: TrolleyStopDef[] = isTb1 ? TB1_STOPS : TB24_STOPS;
+  const track = buildTrolleyTrack(isTb1 ? buildTb1Points(network.edgeList) : TB24_POINTS);
+  const stops = routeStops.map((st) => ({ s: nearestS(track, st.x, st.z).s, dwellSec: 15 }));
   const drive = createTrolleyDrive(track, stops, stops[0].s);
 
   const overhead = buildTrolleyOverhead(track);
@@ -83,8 +94,8 @@ async function boot(): Promise<void> {
     speedEl.textContent = `${Math.round(drive.speedMs * 3.6)} км/ч`;
     stopEl.textContent =
       drive.servingStop >= 0
-        ? `Остановка: ${TB24_STOPS[drive.servingStop].name}`
-        : `Следующая: ${TB24_STOPS[drive.nextStop % TB24_STOPS.length].name}`;
+        ? `Остановка: ${routeStops[drive.servingStop].name}`
+        : `Следующая: ${routeStops[drive.nextStop % routeStops.length].name}`;
     renderer.render(scene, camera);
   };
   camera.position.set(pos0().x, 10, pos0().z);
