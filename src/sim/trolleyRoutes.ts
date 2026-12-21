@@ -149,7 +149,7 @@ export const TB7_EDGE_IDS = ['riv_nw_n', 't_temple_entry', 'cor_temple_stem_up',
 /** Road centre distance from the tram axis, to the right of uphill travel (m) */
 export const TB7_ROAD_CENTRE = 12;
 /** Half distance between the two lanes of the temple road (m) */
-const TB7_LANE_HALF = 3.5;
+export const TB7_LANE_HALF = 3.5;
 
 type Pt = [number, number, number];
 
@@ -180,6 +180,33 @@ function endForward(spline: TrackSpline, atEnd: boolean): { x: number; z: number
   return { x: f.x / l, z: f.z / l };
 }
 
+/** Summit turnaround: radius of the wide U (m) and the length over which the uphill lane spreads out (m) */
+export const TB7_TURN_RADIUS = 12;
+const TB7_SPREAD_LEN = 60;
+
+/**
+ * Lane points at a lateral offset that varies with arc length (the uphill lane spreads out before the turn).
+ * Sampled every 5 m near the spread so the turn is smooth.
+ */
+function lanePtsVar(spline: TrackSpline, lateralAt: (s: number) => number, out: Pt[]): void {
+  const L = spline.totalLength;
+  const n = Math.max(2, Math.ceil(L / 5));
+  for (let k = 0; k <= n; k++) {
+    const s = (L * k) / n;
+    const smp = spline.sample(s);
+    const lat = lateralAt(s);
+    const rl = Math.hypot(smp.right.x, smp.right.z) || 1;
+    const p: Pt = [
+      smp.basePos.x + (smp.right.x / rl) * lat,
+      smp.basePos.y,
+      smp.basePos.z + (smp.right.z / rl) * lat,
+    ];
+    const last = out[out.length - 1];
+    if (last && Math.hypot(p[0] - last[0], p[2] - last[2]) < 0.3) continue;
+    out.push(p);
+  }
+}
+
 export function buildTb7Points(edges: { id: string; spline: TrackSpline }[]): Pt[] {
   const byId = new Map(edges.map((e) => [e.id, e.spline]));
   const get = (id: string): TrackSpline => {
@@ -187,36 +214,55 @@ export function buildTb7Points(edges: { id: string; spline: TrackSpline }[]): Pt
     if (!sp) throw new Error(`tb7: street edge ${id} not found`);
     return sp;
   };
-  const C = TB7_ROAD_CENTRE;
-  const UP = C + TB7_LANE_HALF; // uphill lane, right of travel
-  const DOWN = C - TB7_LANE_HALF; // downhill lane, right of travel (measured from the same right vector)
+  const UP = TB7_ROAD_CENTRE + TB7_LANE_HALF; // uphill lane, right of travel (15.5 m)
+  const DOWN = TB7_ROAD_CENTRE - TB7_LANE_HALF; // downhill lane (8.5 m)
+  const R = TB7_TURN_RADIUS;
   const pts: Pt[] = [];
 
   // 1. Мост Карна (Запад) → Северный мост (Запад) along the park embankment, right lane
   lanePts(get('riv_nw_n'), TB7_LANE_HALF, false, pts);
-  // 2. Up the temple road: entry and the single-track ascent
-  const entry = get('t_temple_entry');
+  // 2. Up the temple road: entry, then the ascent with the uphill lane spreading out before the summit
+  lanePts(get('t_temple_entry'), UP, false, pts);
   const stem = get('cor_temple_stem_up');
-  lanePts(entry, UP, false, pts);
-  lanePts(stem, UP, false, pts);
-  // 3. Summit U-turn between the uphill lane (end) and the downhill lane (start)
-  const pA = pts[pts.length - 1];
-  const sumR = stem.sample(stem.totalLength).right;
-  const rl = Math.hypot(sumR.x, sumR.z) || 1;
-  const pB: Pt = [pA[0] + ((sumR.x / rl) * (DOWN - UP)), pA[1], pA[2] + ((sumR.z / rl) * (DOWN - UP))];
+  const L = stem.totalLength;
+  const spreadTo = DOWN + 2 * R; // the turn is a semicircle of diameter 2R between the two lanes
+  lanePtsVar(
+    stem,
+    (s) => {
+      const t = THREE_clamp((s - (L - TB7_SPREAD_LEN)) / TB7_SPREAD_LEN, 0, 1);
+      return UP + (spreadTo - UP) * (t * t * (3 - 2 * t));
+    },
+    pts
+  );
+  // 3. Summit U-turn: semicircle of radius R centred at the summit, between lateral spreadTo (up) and DOWN (down)
+  const endSmp = stem.sample(L);
+  const rl = Math.hypot(endSmp.right.x, endSmp.right.z) || 1;
+  const rx = endSmp.right.x / rl;
+  const rz = endSmp.right.z / rl;
   const fwd = endForward(stem, true);
-  const mid: Pt = [(pA[0] + pB[0]) / 2, (pA[1] + pB[1]) / 2, (pA[2] + pB[2]) / 2];
-  pts.push([pA[0] + fwd.x * 6, pA[1], pA[2] + fwd.z * 6]);
-  pts.push([mid[0] + fwd.x * 14, mid[1], mid[2] + fwd.z * 14]);
-  pts.push([pB[0] + fwd.x * 6, pB[1], pB[2] + fwd.z * 6]);
-  // 4. Downhill: ascent reversed, then the entry reversed, on the downhill lane
+  const cLat = (spreadTo + DOWN) / 2;
+  const cx = endSmp.basePos.x + rx * cLat;
+  const cz = endSmp.basePos.z + rz * cLat;
+  const cy = endSmp.basePos.y;
+  for (let k = 1; k < 18; k++) {
+    const phi = (Math.PI * k) / 18;
+    // from lateral spreadTo (phi = 0) through the forward direction (phi = pi/2) to lateral DOWN (phi = pi)
+    const ca = Math.cos(phi);
+    const sa = Math.sin(phi);
+    pts.push([cx + R * (ca * rx) + R * sa * fwd.x, cy, cz + R * (ca * rz) + R * sa * fwd.z]);
+  }
+  // 4. Downhill: ascent reversed on the downhill lane, then the entry reversed
   lanePts(stem, DOWN, true, pts);
-  lanePts(entry, DOWN, true, pts);
+  lanePts(get('t_temple_entry'), DOWN, true, pts);
   // 5. Северный мост (Запад) → Северный мост (Восток) → Мост Карна (Восток) → Мост Карна (Запад)
   lanePts(get('br_n_we'), TB7_LANE_HALF, false, pts);
   lanePts(get('riv_ne_s'), TB7_LANE_HALF, false, pts);
   lanePts(get('sp_ew_bridge'), TB7_LANE_HALF, false, pts);
   return pts;
+}
+
+function THREE_clamp(v: number, lo: number, hi: number): number {
+  return Math.min(hi, Math.max(lo, v));
 }
 
 /** Temple road is unpaved (grass); city streets are asphalt */
@@ -228,25 +274,22 @@ export function tb7SurfaceOf(_x: number, z: number): SurfaceType {
 export const TB7_STOPS: TrolleyStopDef[] = [
   { id: 'tb7_w1', name: 'Мост Карна (Запад)', x: -434, z: -134, busyness: 6 },
   { id: 'tb7_nw', name: 'Северный мост (Запад)', x: -422.5, z: -900, busyness: 5 },
-  { id: 'tb7_temple', name: 'Храм Сурья-Мандир', x: -1224.5, z: -1968, busyness: 7 },
+  { id: 'tb7_temple', name: 'Храм Сурья-Мандир', x: -1218.9, z: -1980, busyness: 7 },
   { id: 'tb7_ne', name: 'Северный мост (Восток)', x: 380, z: -774.5, busyness: 5 },
   { id: 'tb7_port', name: 'Портовые причалы', x: 251.5, z: -400.7, busyness: 6 },
 ];
 
 /**
- * Road ribbon of the temple road (both lanes, centre TB7_ROAD_CENTRE from the tram axis), from the NW hub
- * to the summit turnaround. Returns points for a flat strip, half width `halfWidth`.
+ * Downhill lane centreline of the temple road (NW hub → summit): the lane at TB7_ROAD_CENTRE - TB7_LANE_HALF
+ * from the tram axis. Used for the road surface together with the trolley's own track (uphill lane).
  */
-export function tb7RoadCentreline(edges: { id: string; spline: TrackSpline }[]): Pt[] {
+export function tb7DownLaneLine(edges: { id: string; spline: TrackSpline }[]): Pt[] {
   const byId = new Map(edges.map((e) => [e.id, e.spline]));
   const entry = byId.get('t_temple_entry');
   const stem = byId.get('cor_temple_stem_up');
   if (!entry || !stem) throw new Error('tb7: temple edges not found');
   const pts: Pt[] = [];
-  lanePts(entry, TB7_ROAD_CENTRE, false, pts);
-  lanePts(stem, TB7_ROAD_CENTRE, false, pts);
-  const fwd = endForward(stem, true);
-  const last = pts[pts.length - 1];
-  pts.push([last[0] + fwd.x * 14, last[1], last[2] + fwd.z * 14]);
+  lanePts(entry, TB7_ROAD_CENTRE - TB7_LANE_HALF, false, pts);
+  lanePts(stem, TB7_ROAD_CENTRE - TB7_LANE_HALF, false, pts);
   return pts;
 }
