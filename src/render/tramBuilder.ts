@@ -378,7 +378,7 @@ function buildBogie(tex: TextureLibrary, offsetBehindHead: number): BogieRig {
   return { group, wheels, offsetBehindHead };
 }
 
-function buildTrolleyPole(
+export function buildTrolleyPole(
   roofY: number,
   zPos: number,
   stowed = false,
