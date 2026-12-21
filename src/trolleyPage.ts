@@ -5,13 +5,17 @@ import { createTextureLibrary } from './render/textures';
 import { buildTrolleybus } from './render/trolleyBuilder';
 import {
   buildTb1Points,
+  buildTb7Points,
   buildTrolleyTrack,
   nearestS,
+  tb7SurfaceOf,
   TB1_STOPS,
+  TB7_STOPS,
   TB24_POINTS,
   TB24_STOPS,
   type TrolleyStopDef,
 } from './sim/trolleyRoutes';
+import { buildTb7RoadRibbon } from './render/trolleyRoad';
 import { createTrolleyDrive } from './sim/trolleyDrive';
 import { buildTrolleyOverhead, trackTrolleyPole } from './render/trolleyOverhead';
 
@@ -44,10 +48,15 @@ async function boot(): Promise<void> {
   const world = await buildSharedWorldAsync(network.bundles, tex, undefined, [], network);
   scene.add(world.root);
 
-  // ?route=tb1 shows the city ring, default is route 24 (airport)
-  const isTb1 = new URLSearchParams(window.location.search).get('route') === 'tb1';
-  const routeStops: TrolleyStopDef[] = isTb1 ? TB1_STOPS : TB24_STOPS;
-  const track = buildTrolleyTrack(isTb1 ? buildTb1Points(network.edgeList) : TB24_POINTS);
+  // ?route=tb1 city ring, ?route=tb7 temple road, default is route 24 (airport)
+  const routeParam = new URLSearchParams(window.location.search).get('route');
+  const isTb1 = routeParam === 'tb1';
+  const isTb7 = routeParam === 'tb7';
+  const routeStops: TrolleyStopDef[] = isTb1 ? TB1_STOPS : isTb7 ? TB7_STOPS : TB24_STOPS;
+  const track = isTb7
+    ? buildTrolleyTrack(buildTb7Points(network.edgeList), 'route31', tb7SurfaceOf)
+    : buildTrolleyTrack(isTb1 ? buildTb1Points(network.edgeList) : TB24_POINTS);
+  if (isTb7) scene.add(buildTb7RoadRibbon(network.edgeList));
   const stops = routeStops.map((st) => ({ s: nearestS(track, st.x, st.z).s, dwellSec: 15 }));
   const drive = createTrolleyDrive(track, stops, stops[0].s);
 
