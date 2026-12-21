@@ -3,8 +3,21 @@ import { buildSharedTramNetwork } from './sim/network';
 import { buildSharedWorldAsync } from './render/worldBuilder';
 import { createTextureLibrary } from './render/textures';
 import { buildTrolleybus } from './render/trolleyBuilder';
-import { buildTrolleyTrack, nearestS, TB24_POINTS, TB24_STOPS } from './sim/trolleyRoutes';
+import {
+  buildTb1Points,
+  buildTb7Points,
+  buildTrolleyTrack,
+  nearestS,
+  tb7SurfaceOf,
+  TB1_STOPS,
+  TB7_STOPS,
+  TB24_POINTS,
+  TB24_STOPS,
+  type TrolleyStopDef,
+} from './sim/trolleyRoutes';
+import { buildTb7RoadRibbon } from './render/trolleyRoad';
 import { createTrolleyDrive } from './sim/trolleyDrive';
+import { buildTrolleyOverhead, trackTrolleyPole } from './render/trolleyOverhead';
 
 /** Standalone trolleybus page (route 24): city world + one trolleybus driving the loop. */
 const canvas = document.createElement('canvas');
@@ -35,9 +48,20 @@ async function boot(): Promise<void> {
   const world = await buildSharedWorldAsync(network.bundles, tex, undefined, [], network);
   scene.add(world.root);
 
-  const track = buildTrolleyTrack(TB24_POINTS);
-  const stops = TB24_STOPS.map((st) => ({ s: nearestS(track, st.x, st.z).s, dwellSec: 15 }));
+  // ?route=tb1 city ring, ?route=tb7 temple road, default is route 24 (airport)
+  const routeParam = new URLSearchParams(window.location.search).get('route');
+  const isTb1 = routeParam === 'tb1';
+  const isTb7 = routeParam === 'tb7';
+  const routeStops: TrolleyStopDef[] = isTb1 ? TB1_STOPS : isTb7 ? TB7_STOPS : TB24_STOPS;
+  const track = isTb7
+    ? buildTrolleyTrack(buildTb7Points(network.edgeList), 'route31', tb7SurfaceOf)
+    : buildTrolleyTrack(isTb1 ? buildTb1Points(network.edgeList) : TB24_POINTS);
+  if (isTb7) scene.add(buildTb7RoadRibbon(network.edgeList, track));
+  const stops = routeStops.map((st) => ({ s: nearestS(track, st.x, st.z).s, dwellSec: 15 }));
   const drive = createTrolleyDrive(track, stops, stops[0].s);
+
+  const overhead = buildTrolleyOverhead(track);
+  scene.add(overhead.root);
 
   const rig = buildTrolleybus('trp03');
   scene.add(rig.root);
@@ -64,6 +88,13 @@ async function boot(): Promise<void> {
     const spin = -(drive.speedMs * dt) / rig.wheelRadius;
     for (const w of rig.wheels) w.rotation.x += spin;
 
+    // Trolley poles follow the contact pair: left pole -> left wire, right pole -> right wire
+    rig.root.updateMatrixWorld(true);
+    rig.collectors.forEach((col, i) => {
+      // Car faces -Z, so a point at local z lies (-z) metres ahead of the car's centre on the track
+      trackTrolleyPole(col, overhead, drive.s - col.pivot.position.z, i === 0 ? -1 : 1);
+    });
+
     camPos.set(pos.x - fwd.x * 15, pos.y + 6.5, pos.z - fwd.z * 15);
     camera.position.lerp(camPos, Math.min(1, dt * 6));
     lookAt.set(pos.x + fwd.x * 4, pos.y + 1.5, pos.z + fwd.z * 4);
@@ -72,8 +103,8 @@ async function boot(): Promise<void> {
     speedEl.textContent = `${Math.round(drive.speedMs * 3.6)} км/ч`;
     stopEl.textContent =
       drive.servingStop >= 0
-        ? `Остановка: ${TB24_STOPS[drive.servingStop].name}`
-        : `Следующая: ${TB24_STOPS[drive.nextStop % TB24_STOPS.length].name}`;
+        ? `Остановка: ${routeStops[drive.servingStop].name}`
+        : `Следующая: ${routeStops[drive.nextStop % routeStops.length].name}`;
     renderer.render(scene, camera);
   };
   camera.position.set(pos0().x, 10, pos0().z);
