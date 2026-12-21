@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Карнапур · Троллейбус тб24</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #0c1116; overflow: hidden; font-family: system-ui, sans-serif; color: #eef2f5; }
+      #hud { position: fixed; left: 14px; top: 12px; background: rgba(12, 17, 22, 0.78); padding: 10px 14px; border-radius: 8px; font-size: 14px; line-height: 1.5; pointer-events: none; }
+      #hud b { font-size: 18px; }
+      #loading { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #0c1116; font-size: 18px; }
+    </style>
+  </head>
+  <body>
+    <div id="loading">Строим город…</div>
+    <div id="hud"><b>Тб24 · Аэропорт</b><br /><span id="speed">0 км/ч</span><br /><span id="stop">—</span></div>
+    <script type="module" src="./src/trolleyPage.ts"></script>
+  </body>
+</html>
