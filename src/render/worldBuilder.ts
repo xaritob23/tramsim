@@ -28,6 +28,7 @@ import type { RouteTrackBundle } from './traffic';
 import { ChunkGrid, mergeStaticGroup, yieldFrame } from './meshBatcher';
 import { buildPedestrianFigure, createPedestrianSystem, SidewalkWalkSpan, StaticPedestrianSpot } from './pedestrians';
 import { buildTempleMountainAndShrine } from './templeDistrict';
+import { buildAirport } from './airportBuilder';
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -6417,6 +6418,9 @@ export async function buildSharedWorldAsync(
     { x: WORLD_LANDMARKS.stationX, z: 20, r: 16 },
     ...depotObstacles,
   ];
+
+  // Airport at the eastern end of the М-4 highway (route 24 terminus)
+  root.add(buildAirport());
 
   return {
     root,
